@@ -7,13 +7,13 @@ namespace Wagenheimer.Tracking.Editor
     {
         private const string Root = "Tools/Wagenheimer/Tracking/";
 
-        [MenuItem(Root + "Tracking Checker...", priority = 120)]
+        [MenuItem(Root + "Tracking Checker...", priority = 30)]
         private static void OpenChecker()
         {
             TrackingCheckerWindow.Open();
         }
 
-        [MenuItem(Root + "Create Settings Asset", priority = 121)]
+        [MenuItem(Root + "Create Settings Asset", priority = 31)]
         private static void CreateSettings()
         {
             TrackingChecker.CreateSettingsAsset();
@@ -25,14 +25,14 @@ namespace Wagenheimer.Tracking.Editor
             return AssetDatabase.FindAssets("t:TrackingSettings").Length == 0;
         }
 
-        [MenuItem(Root + "Copy Checker Report", priority = 122)]
+        [MenuItem(Root + "Copy Checker Report", priority = 32)]
         private static void CopyReport()
         {
             EditorGUIUtility.systemCopyBuffer = TrackingChecker.BuildReport(TrackingChecker.Run());
             Debug.Log("[Tracking] Checker report copied to the clipboard.");
         }
 
-        [MenuItem(Root + "Documentation", priority = 123)]
+        [MenuItem(Root + "Documentation", priority = 33)]
         private static void OpenDocumentation()
         {
             TrackingPackageInfo.OpenDocumentation();

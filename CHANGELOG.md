@@ -107,6 +107,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- menu: the package's items now sit on a fixed alphabetical slot under **Tools ▸ Wagenheimer** (Package Hub first, Check for Updates last); internal order unchanged
+
 ### Added
 - Initial release: ATT consent gate, request history/re-request, native iOS probe,
   `Info.plist` build processor, editor checker and UI Toolkit runtime overlay.
