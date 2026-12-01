@@ -507,6 +507,15 @@ namespace Wagenheimer.Tracking.Editor
                 $"iOS Scripting Define Symbols: {(string.IsNullOrWhiteSpace(iosDefines) ? "(none)" : iosDefines)}",
                 $"Ad SDKs detected: {(adSdks.Count == 0 ? "none" : string.Join(", ", adSdks))}");
 
+            if (settings.Enabled &&
+                settings.DeclarationMode == TrackingDeclarationMode.ScriptingDefine &&
+                !TrackingBuildProfiles.IsActive)
+            {
+                var profiles = TrackingBuildProfiles.ReadIosProfiles(settings.ScriptingDefine);
+                if (profiles.Count > 0)
+                    return DescribeProfiles(item, settings, profiles, definePresent, adSdks);
+            }
+
             if (!settings.Enabled || declares)
             {
                 item.Status = settings.Enabled ? CheckStatus.Pass : CheckStatus.Info;
@@ -560,28 +569,198 @@ namespace Wagenheimer.Tracking.Editor
         }
 
         /// <summary>
+        /// With build-pipeline iOS profiles, each build gets the PlayerSettings defines plus its profile's own
+        /// (a <c>!DEFINE</c> entry removes one). A define left in PlayerSettings therefore reaches the paid
+        /// build too, which ships no ads and must not carry the ATT purpose string. The right place is the
+        /// profile of every free (ad-supported) build.
+        /// </summary>
+        private static CheckResult DescribeProfiles(
+            CheckResult item, TrackingSettings settings, List<TrackingBuildProfiles.IosProfile> profiles,
+            bool inPlayerSettings, List<string> adSdks)
+        {
+            string define = settings.ScriptingDefine;
+            var declaring = profiles.Where(p => p.EffectiveDeclares(inPlayerSettings)).ToList();
+            var paidDeclaring = declaring.Where(p => p.IsFullGame).ToList();
+            var free = profiles.Where(p => !p.IsFullGame).ToList();
+            var freeMissing = free.Where(p => !p.EffectiveDeclares(inPlayerSettings)).ToList();
+
+            item.Facts.AddRange(profiles.Select(p =>
+                $"Profile {p.Name} ({(p.IsFullGame ? "paid" : "free")}): " +
+                (p.EffectiveDeclares(inPlayerSettings)
+                    ? (p.Declares ? "declares (profile define)" : "declares (inherited from PlayerSettings)")
+                    : "does not declare")));
+
+            if (paidDeclaring.Count > 0 || (inPlayerSettings && free.Count > 0))
+            {
+                item.Status = CheckStatus.Warning;
+                item.Detail = paidDeclaring.Count > 0
+                    ? $"'{define}' is in the iOS PlayerSettings, so every iOS build declares tracking, including the paid " +
+                      $"{string.Join(", ", paidDeclaring.Select(p => p.Name))} (no ads: it would show the ATT prompt for nothing " +
+                      "and App Review may ask why). Declare it only in the free profiles."
+                    : $"'{define}' is in the iOS PlayerSettings instead of the free profiles. It works today, but a paid " +
+                      "profile added later would inherit it. Move it to the free profiles.";
+                item.ActionLabel = free.Count > 0
+                    ? "Move to " + string.Join(", ", free.Select(p => p.Name))
+                    : "Remove from iOS PlayerSettings";
+                item.Action = () => MoveDefineToProfiles(define, free);
+                return item;
+            }
+
+            if (declaring.Count > 0)
+            {
+                item.Status = freeMissing.Count > 0 && adSdks.Count > 0 ? CheckStatus.Warning : CheckStatus.Pass;
+                item.Detail = $"Declared by {string.Join(", ", declaring.Select(p => p.Name))}; the paid builds stay without ATT." +
+                              (item.Status == CheckStatus.Warning
+                                  ? $" {string.Join(", ", freeMissing.Select(p => p.Name))} is free too and does not declare it."
+                                  : string.Empty);
+                if (item.Status == CheckStatus.Warning)
+                {
+                    item.ActionLabel = "Add to " + string.Join(", ", freeMissing.Select(p => p.Name));
+                    item.Action = () => MoveDefineToProfiles(define, freeMissing);
+                }
+
+                return item;
+            }
+
+            if (!settings.RequireTracking && adSdks.Count == 0)
+            {
+                item.Status = CheckStatus.Info;
+                item.Detail = "No iOS profile declares tracking. That is correct here: no ad SDK was detected.";
+                return item;
+            }
+
+            var targets = free.Count > 0 ? free : profiles;
+            item.Status = settings.RequireTracking ? CheckStatus.Fail : CheckStatus.Warning;
+            item.Mandatory = settings.RequireTracking;
+            item.Detail = (adSdks.Count > 0 ? $"{string.Join(", ", adSdks)} found, but" : "ATT is mandatory, but") +
+                          " no iOS profile declares tracking: the free build ships without NSUserTrackingUsageDescription " +
+                          "and never shows the ATT prompt (ads without the IDFA, lower revenue).";
+            item.ActionLabel = "Add to " + string.Join(", ", targets.Select(p => p.Name));
+            item.Action = () => MoveDefineToProfiles(define, targets);
+            return item;
+        }
+
+        /// <summary>Takes the define out of the iOS PlayerSettings and adds it to the given profiles.</summary>
+        private static void MoveDefineToProfiles(string define, List<TrackingBuildProfiles.IosProfile> profiles)
+        {
+            RemoveDefineFromTarget(NamedBuildTarget.iOS, define);
+            foreach (var profile in profiles)
+                TrackingBuildProfiles.AddDefineToProfile(profile.Index, define);
+
+            Debug.Log($"[Tracking] '{define}' now comes from the profile(s) " +
+                      $"{string.Join(", ", profiles.Select(p => p.Name))}, not from the iOS PlayerSettings.");
+        }
+
+        private static void RemoveDefineFromTarget(NamedBuildTarget target, string define)
+        {
+            try
+            {
+                string current = PlayerSettings.GetScriptingDefineSymbols(target);
+                if (!HasDefine(current, define))
+                    return;
+
+                var kept = current.Split(';')
+                    .Select(d => d.Trim())
+                    .Where(d => d.Length > 0 && !string.Equals(d, define, StringComparison.Ordinal))
+                    .ToArray();
+                PlayerSettings.SetScriptingDefineSymbols(target, kept);
+            }
+            catch (Exception)
+            {
+                // Target module not installed: nothing to remove.
+            }
+        }
+
+        /// <summary>
         /// Settings created before 0.7 carry the old default define, named after another game. When no
         /// target, build profile or script uses it, renaming costs nothing and removes the confusion.
         /// </summary>
         private static CheckResult BuildLegacyDefineItem(TrackingSettings settings, string settingsPath)
         {
             if (string.IsNullOrEmpty(settingsPath) ||
-                !string.Equals(settings.ScriptingDefine, TrackingSettings.LegacyDefaultDefine, StringComparison.Ordinal) ||
-                IsDefineInUse(settings.ScriptingDefine))
+                !string.Equals(settings.ScriptingDefine, TrackingSettings.LegacyDefaultDefine, StringComparison.Ordinal))
             {
                 return null;
             }
 
+            // A script that tests the old name (#if FTDOTD_TRACKING) would silently change behaviour.
+            if (GetProjectScan().DefineMentions.Contains(settings.ScriptingDefine))
+            {
+                return new CheckResult
+                {
+                    Title = "Tracking define name",
+                    Status = CheckStatus.Info,
+                    Detail = $"'{TrackingSettings.LegacyDefaultDefine}' is the old package default. Project scripts test it " +
+                             "with #if, so it stays as is. Rename those scripts first to switch to " +
+                             $"'{TrackingSettings.DefaultDefine}'."
+                };
+            }
+
+            var places = DefineLocations(settings.ScriptingDefine);
             return new CheckResult
             {
                 Title = "Tracking define name",
                 Status = CheckStatus.Warning,
-                Detail = $"'{TrackingSettings.LegacyDefaultDefine}' is the old package default and nothing in this " +
-                         "project applies it (no platform, build profile or script). Rename it to " +
-                         $"'{TrackingSettings.DefaultDefine}' so the setting is not mistaken for another game's.",
+                Detail = $"'{TrackingSettings.LegacyDefaultDefine}' is the old package default, named after another game. " +
+                         $"Rename it to '{TrackingSettings.DefaultDefine}'. The fix renames it in TrackingSettings" +
+                         (places.Count > 0 ? " and in " + string.Join(", ", places) : string.Empty) +
+                         "; no script tests it, so nothing else changes.",
                 ActionLabel = $"Rename to {TrackingSettings.DefaultDefine}",
-                Action = () => RenameScriptingDefine(settingsPath, TrackingSettings.DefaultDefine)
+                Action = () => RenameDefineEverywhere(settingsPath, settings.ScriptingDefine, TrackingSettings.DefaultDefine)
             };
+        }
+
+        /// <summary>Where the define is applied today: player targets and build-pipeline profiles.</summary>
+        private static List<string> DefineLocations(string define)
+        {
+            var places = new List<string>();
+            foreach (var target in DefineTargets)
+            {
+                try
+                {
+                    if (HasDefine(PlayerSettings.GetScriptingDefineSymbols(target), define))
+                        places.Add((target == NamedBuildTarget.iOS ? "iOS" : target.TargetName) + " PlayerSettings");
+                }
+                catch (Exception)
+                {
+                    // Target module not installed.
+                }
+            }
+
+            places.AddRange(TrackingBuildProfiles.ReadIosProfiles(define)
+                .Where(p => p.Declares || p.Removes)
+                .Select(p => "profile " + p.Name));
+            return places;
+        }
+
+        private static void RenameDefineEverywhere(string settingsPath, string from, string to)
+        {
+            foreach (var target in DefineTargets)
+            {
+                try
+                {
+                    string current = PlayerSettings.GetScriptingDefineSymbols(target);
+                    if (!HasDefine(current, from))
+                        continue;
+
+                    var renamed = current.Split(';')
+                        .Select(d => d.Trim())
+                        .Where(d => d.Length > 0)
+                        .Select(d => string.Equals(d, from, StringComparison.Ordinal) ? to : d)
+                        .Distinct(StringComparer.Ordinal)
+                        .ToArray();
+                    PlayerSettings.SetScriptingDefineSymbols(target, renamed);
+                }
+                catch (Exception)
+                {
+                    // Target module not installed: it cannot carry the define either.
+                }
+            }
+
+            int profiles = TrackingBuildProfiles.RenameDefineInProfiles(from, to);
+            RenameScriptingDefine(settingsPath, to);
+            if (profiles > 0)
+                Debug.Log($"[Tracking] '{from}' renamed to '{to}' in {profiles} build profile define(s).");
         }
 
         private static readonly NamedBuildTarget[] DefineTargets =
@@ -589,43 +768,6 @@ namespace Wagenheimer.Tracking.Editor
             NamedBuildTarget.iOS, NamedBuildTarget.Android, NamedBuildTarget.Standalone,
             NamedBuildTarget.WebGL, NamedBuildTarget.Server
         };
-
-        /// <summary>True when a player target, the build-pipeline config or a project script uses the define.</summary>
-        private static bool IsDefineInUse(string define)
-        {
-            foreach (var target in DefineTargets)
-            {
-                try
-                {
-                    if (HasDefine(PlayerSettings.GetScriptingDefineSymbols(target), define))
-                        return true;
-                }
-                catch (Exception)
-                {
-                    // Target module not installed: it cannot apply the define either.
-                }
-            }
-
-            var config = TrackingBuildProfiles.FindConfig();
-            if (config != null)
-            {
-                try
-                {
-                    string configPath = AssetDatabase.GetAssetPath(config);
-                    if (!string.IsNullOrEmpty(configPath) &&
-                        File.ReadAllText(configPath).IndexOf(define, StringComparison.Ordinal) >= 0)
-                    {
-                        return true;
-                    }
-                }
-                catch (Exception)
-                {
-                    return true; // Unreadable config: never offer a rename that could break a profile.
-                }
-            }
-
-            return GetProjectScan().DefineMentions.Contains(define);
-        }
 
         private static void RenameScriptingDefine(string settingsPath, string newDefine)
         {

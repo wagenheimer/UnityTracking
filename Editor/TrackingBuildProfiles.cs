@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -382,6 +383,105 @@ namespace Wagenheimer.Tracking.Editor
 
             int index = property.enumValueIndex;
             return index >= 0 && index < property.enumNames.Length ? property.enumNames[index] : string.Empty;
+        }
+
+        /// <summary>One iOS profile of ProjectBuildConfig, as the declaration rule needs it.</summary>
+        internal sealed class IosProfile
+        {
+            public int Index;
+            public string Name;
+
+            /// <summary>Paid build (ProjectBuildConfig 'isFullGame'): no ads, so it should not declare tracking.</summary>
+            public bool IsFullGame;
+
+            /// <summary>The profile's own defines apply the tracking define.</summary>
+            public bool Declares;
+
+            /// <summary>The profile removes the define (<c>!DEFINE</c>), even when PlayerSettings has it.</summary>
+            public bool Removes;
+
+            /// <summary>What the build ends up with: the profile layer over the global PlayerSettings defines.</summary>
+            public bool EffectiveDeclares(bool inPlayerSettings) => Declares || (inPlayerSettings && !Removes);
+        }
+
+        /// <summary>The iOS profiles of the build pipeline config (empty when there is no config).</summary>
+        internal static List<IosProfile> ReadIosProfiles(string trackingDefine)
+        {
+            var result = new List<IosProfile>();
+            var config = FindConfig();
+            if (config == null)
+                return result;
+
+            var publishers = new SerializedObject(config).FindProperty(PublishersProperty);
+            if (publishers == null || !publishers.isArray)
+                return result;
+
+            for (int index = 0; index < publishers.arraySize; index++)
+            {
+                var element = publishers.GetArrayElementAtIndex(index);
+                if (!IsIos(element))
+                    continue;
+
+                string name = ReadString(element, "displayName");
+                var full = element.FindPropertyRelative("isFullGame");
+                var defines = ReadDefines(element);
+                result.Add(new IosProfile
+                {
+                    Index = index,
+                    Name = string.IsNullOrWhiteSpace(name) ? ReadString(element, "id") : name,
+                    IsFullGame = full != null && full.propertyType == SerializedPropertyType.Boolean && full.boolValue,
+                    Declares = IsApplied(defines, trackingDefine),
+                    Removes = !IsApplied(defines, trackingDefine) && defines.Any(value =>
+                        (value[0] == '!' || value[0] == '-') &&
+                        string.Equals(value.Substring(1).Trim(), trackingDefine, StringComparison.OrdinalIgnoreCase))
+                });
+            }
+
+            return result;
+        }
+
+        internal static void AddDefineToProfile(int index, string define) => AddDefine(FindConfig(), index, define);
+
+        /// <summary>Renames a define in every profile of the config (keeps the !/- removal prefix). Returns the count.</summary>
+        internal static int RenameDefineInProfiles(string from, string to)
+        {
+            var config = FindConfig();
+            if (config == null)
+                return 0;
+
+            var serialized = new SerializedObject(config);
+            var publishers = serialized.FindProperty(PublishersProperty);
+            if (publishers == null || !publishers.isArray)
+                return 0;
+
+            int renamed = 0;
+            for (int index = 0; index < publishers.arraySize; index++)
+            {
+                var defines = publishers.GetArrayElementAtIndex(index).FindPropertyRelative("scriptingDefines");
+                if (defines == null || !defines.isArray)
+                    continue;
+
+                for (int i = 0; i < defines.arraySize; i++)
+                {
+                    var item = defines.GetArrayElementAtIndex(i);
+                    string value = item.stringValue?.Trim() ?? string.Empty;
+                    string prefix = value.Length > 0 && (value[0] == '!' || value[0] == '-') ? value.Substring(0, 1) : string.Empty;
+                    if (!string.Equals(value.Substring(prefix.Length).Trim(), from, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    item.stringValue = prefix + to;
+                    renamed++;
+                }
+            }
+
+            if (renamed > 0)
+            {
+                serialized.ApplyModifiedPropertiesWithoutUndo();
+                EditorUtility.SetDirty(config);
+                AssetDatabase.SaveAssets();
+            }
+
+            return renamed;
         }
 
         private static void AddDefine(ScriptableObject config, int index, string define)
