@@ -41,7 +41,13 @@ namespace Wagenheimer.Tracking
     public sealed class TrackingSettings : ScriptableObject
     {
         public const string ResourcesPath = "Wagenheimer/TrackingSettings";
-        public const string DefaultDefine = "FTDOTD_TRACKING";
+        public const string DefaultDefine = "WAGENHEIMER_TRACKING";
+
+        /// <summary>
+        /// Default of versions before 0.7 (named after the first game that used the package). Assets created
+        /// back then still carry it; the checker offers a one-click rename when no target applies it.
+        /// </summary>
+        public const string LegacyDefaultDefine = "FTDOTD_TRACKING";
 
         public const string DefaultPurposeString =
             "Your advertising identifier is used to show you ads based on your interests and to measure ad performance.";
@@ -56,10 +62,11 @@ namespace Wagenheimer.Tracking
         [Tooltip("How a build declares tracking in App Privacy. Drives the Info.plist key and the request.")]
         [SerializeField] private TrackingDeclarationMode declarationMode = TrackingDeclarationMode.ScriptingDefine;
 
-        [Tooltip("Scripting define inspected by ScriptingDefine mode (iOS Free profile applies it).")]
+        [Tooltip("Scripting define inspected by ScriptingDefine mode. Add it to the iOS Scripting Define " +
+                 "Symbols (or to the iOS build profile) of every build that shows ads.")]
         [SerializeField] private string scriptingDefine = DefaultDefine;
 
-        [Tooltip("Build profile define that marks an ad-supported build (e.g. FTDOTD_MONETIZATION). " +
+        [Tooltip("Build profile define that marks an ad-supported build (e.g. GAME_ADS). " +
                  "When set, the checker reads ProjectBuildConfig (com.wagenheimer.buildpipeline) and requires " +
                  "the tracking define on every iOS profile that applies this one — no project code involved. " +
                  "Leave empty to disable the profile rule.")]

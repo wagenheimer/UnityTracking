@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text;
@@ -402,47 +403,11 @@ namespace Wagenheimer.Tracking.Editor
                     : "Disabled: no request and no plist key. Enable it in the settings for tracking builds."
             });
 
-            bool definePresent = HasDefine(IOSDefines(), settings.ScriptingDefine);
-            bool declares = TrackingDeclaration.DeclaresTracking(
-                settings.Enabled, settings.DeclarationMode, definePresent);
+            section.Items.Add(BuildDeclarationItem(settings, settingsPath));
 
-            var declaration = new CheckResult
-            {
-                Title = "Declaration rule",
-                Status = settings.Enabled ? CheckStatus.Pass : CheckStatus.Info,
-                Detail = TrackingDeclaration.Describe(
-                    settings.Enabled, settings.DeclarationMode, settings.ScriptingDefine, definePresent)
-            };
-            declaration.WithFacts(
-                $"Mode: {settings.DeclarationMode}",
-                $"Define: {settings.ScriptingDefine}",
-                $"iOS defines: {IOSDefines()}");
-
-            if (settings.DeclarationMode == TrackingDeclarationMode.ScriptingDefine && !definePresent)
-            {
-                declaration.Status = settings.Enabled ? CheckStatus.Info : CheckStatus.Info;
-                declaration.Detail += " (expected for builds that do not declare tracking)";
-            }
-
-            if (settings.RequireTracking && settings.Enabled && !declares)
-            {
-                // With the build-pipeline rule active the profiles own the truth (a Free profile declares
-                // tracking and a Full profile does not), so the active-target define alone is not a failure.
-                if (TrackingBuildProfiles.IsActive)
-                {
-                    declaration.Status = CheckStatus.Info;
-                    declaration.Detail += " Profile-level truth comes from the project requirements above.";
-                }
-                else
-                {
-                    declaration.Status = CheckStatus.Fail;
-                    declaration.Mandatory = true;
-                    declaration.ActionLabel = "Apply define to iOS";
-                    declaration.Action = () => ApplyIosScriptingDefine();
-                }
-            }
-
-            section.Items.Add(declaration);
+            var legacyDefine = BuildLegacyDefineItem(settings, settingsPath);
+            if (legacyDefine != null)
+                section.Items.Add(legacyDefine);
 
             string purposeIssue = ValidatePurposeString(settings.PurposeString);
             CheckStatus purposeStatus;
@@ -485,8 +450,8 @@ namespace Wagenheimer.Tracking.Editor
             {
                 Title = "Timing",
                 Status = CheckStatus.Pass,
-                Detail = $"Delay {settings.InitialDelaySeconds:0.##}s, timeout {settings.TimeoutSeconds:0}s, " +
-                         $"retry {(settings.RetryOnce ? settings.RetryDelaySeconds.ToString("0.##") + "s" : "off")}."
+                Detail = $"Delay {Seconds(settings.InitialDelaySeconds)}, timeout {Seconds(settings.TimeoutSeconds)}, " +
+                         $"retry {(settings.RetryOnce ? Seconds(settings.RetryDelaySeconds) : "off")}."
             };
 
             if (settings.InitialDelaySeconds < 0.25f)
@@ -506,11 +471,215 @@ namespace Wagenheimer.Tracking.Editor
             {
                 Title = "Overlay scale",
                 Status = CheckStatus.Pass,
-                Detail = $"Mobile {settings.MobileScale:0.##}x, desktop {settings.DesktopScale:0.##}x " +
+                Detail = $"Mobile {Number(settings.MobileScale)}x, desktop {Number(settings.DesktopScale)}x " +
                          $"(adjustable in-game with A-/A+)."
             });
 
             return section;
+        }
+
+        private static string Number(float value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+        private static string Seconds(float value) => Number(value) + "s";
+
+        /// <summary>
+        /// Says, in plain words, whether the next iOS build declares tracking and whether that is right
+        /// for this project: an app that ships an ad SDK without declaring tracking loses the IDFA.
+        /// </summary>
+        private static CheckResult BuildDeclarationItem(TrackingSettings settings, string settingsPath)
+        {
+            string iosDefines = IOSDefines();
+            bool definePresent = HasDefine(iosDefines, settings.ScriptingDefine);
+            bool declares = TrackingDeclaration.DeclaresTracking(
+                settings.Enabled, settings.DeclarationMode, definePresent);
+            var adSdks = DetectAdSdks();
+
+            var item = new CheckResult
+            {
+                Title = "Declaration rule",
+                Status = CheckStatus.Pass,
+                Detail = TrackingDeclaration.Describe(
+                    settings.Enabled, settings.DeclarationMode, settings.ScriptingDefine, definePresent)
+            };
+            item.WithFacts(
+                $"Mode: {settings.DeclarationMode}",
+                $"Tracking define: {settings.ScriptingDefine}",
+                $"iOS Scripting Define Symbols: {(string.IsNullOrWhiteSpace(iosDefines) ? "(none)" : iosDefines)}",
+                $"Ad SDKs detected: {(adSdks.Count == 0 ? "none" : string.Join(", ", adSdks))}");
+
+            if (!settings.Enabled || declares)
+            {
+                item.Status = settings.Enabled ? CheckStatus.Pass : CheckStatus.Info;
+                return item;
+            }
+
+            string reason = settings.DeclarationMode == TrackingDeclarationMode.ScriptingDefine
+                ? $"the define '{settings.ScriptingDefine}' is not in the iOS Scripting Define Symbols"
+                : "the declaration mode is Never";
+            string consequence = "The iOS build will ship without NSUserTrackingUsageDescription and will never " +
+                                 "show the ATT prompt, so ads run without the IDFA (non-personalized, lower revenue).";
+
+            if (TrackingBuildProfiles.IsActive)
+            {
+                // The build-pipeline profiles own the truth (a Free profile declares tracking, a Full one
+                // does not), so the active-target define alone says nothing about the shipped builds.
+                item.Status = CheckStatus.Info;
+                item.Detail = $"The current iOS target does not declare tracking ({reason}). " +
+                              "Each build profile applies its own defines; the project requirements above check every profile.";
+                return item;
+            }
+
+            if (settings.RequireTracking || adSdks.Count > 0)
+            {
+                item.Status = settings.RequireTracking ? CheckStatus.Fail : CheckStatus.Warning;
+                item.Mandatory = settings.RequireTracking;
+                item.Detail = (settings.RequireTracking
+                                  ? "ATT is mandatory for this project, but the next iOS build does not declare tracking: "
+                                  : $"{string.Join(", ", adSdks)} found, but the next iOS build does not declare tracking: ") +
+                              reason + ". " + consequence +
+                              (settings.RequireTracking ? string.Empty : " Ignore this if the iOS build shows no ads.");
+
+                if (settings.DeclarationMode == TrackingDeclarationMode.ScriptingDefine)
+                {
+                    item.ActionLabel = "Apply define to iOS";
+                    item.Action = () => ApplyIosScriptingDefine();
+                }
+                else
+                {
+                    item.ActionLabel = "Open settings";
+                    item.Action = () => OpenSettingsAsset(settingsPath);
+                }
+
+                return item;
+            }
+
+            item.Status = CheckStatus.Info;
+            item.Detail = $"The next iOS build does not declare tracking ({reason}). That is correct here: " +
+                          "no ad SDK was detected, so no ATT prompt and no NSUserTrackingUsageDescription are needed.";
+            return item;
+        }
+
+        /// <summary>
+        /// Settings created before 0.7 carry the old default define, named after another game. When no
+        /// target, build profile or script uses it, renaming costs nothing and removes the confusion.
+        /// </summary>
+        private static CheckResult BuildLegacyDefineItem(TrackingSettings settings, string settingsPath)
+        {
+            if (string.IsNullOrEmpty(settingsPath) ||
+                !string.Equals(settings.ScriptingDefine, TrackingSettings.LegacyDefaultDefine, StringComparison.Ordinal) ||
+                IsDefineInUse(settings.ScriptingDefine))
+            {
+                return null;
+            }
+
+            return new CheckResult
+            {
+                Title = "Tracking define name",
+                Status = CheckStatus.Warning,
+                Detail = $"'{TrackingSettings.LegacyDefaultDefine}' is the old package default and nothing in this " +
+                         "project applies it (no platform, build profile or script). Rename it to " +
+                         $"'{TrackingSettings.DefaultDefine}' so the setting is not mistaken for another game's.",
+                ActionLabel = $"Rename to {TrackingSettings.DefaultDefine}",
+                Action = () => RenameScriptingDefine(settingsPath, TrackingSettings.DefaultDefine)
+            };
+        }
+
+        private static readonly NamedBuildTarget[] DefineTargets =
+        {
+            NamedBuildTarget.iOS, NamedBuildTarget.Android, NamedBuildTarget.Standalone,
+            NamedBuildTarget.WebGL, NamedBuildTarget.Server
+        };
+
+        /// <summary>True when a player target, the build-pipeline config or a project script uses the define.</summary>
+        private static bool IsDefineInUse(string define)
+        {
+            foreach (var target in DefineTargets)
+            {
+                try
+                {
+                    if (HasDefine(PlayerSettings.GetScriptingDefineSymbols(target), define))
+                        return true;
+                }
+                catch (Exception)
+                {
+                    // Target module not installed: it cannot apply the define either.
+                }
+            }
+
+            var config = TrackingBuildProfiles.FindConfig();
+            if (config != null)
+            {
+                try
+                {
+                    string configPath = AssetDatabase.GetAssetPath(config);
+                    if (!string.IsNullOrEmpty(configPath) &&
+                        File.ReadAllText(configPath).IndexOf(define, StringComparison.Ordinal) >= 0)
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception)
+                {
+                    return true; // Unreadable config: never offer a rename that could break a profile.
+                }
+            }
+
+            return GetProjectScan().DefineMentions.Contains(define);
+        }
+
+        private static void RenameScriptingDefine(string settingsPath, string newDefine)
+        {
+            var asset = AssetDatabase.LoadAssetAtPath<TrackingSettings>(settingsPath);
+            if (asset == null)
+                return;
+
+            var serialized = new SerializedObject(asset);
+            serialized.FindProperty("scriptingDefine").stringValue = newDefine;
+            serialized.ApplyModifiedProperties();
+            EditorUtility.SetDirty(asset);
+            AssetDatabase.SaveAssets();
+            Debug.Log($"[Tracking] Tracking define renamed to '{newDefine}' in {settingsPath}.");
+        }
+
+        private static readonly (string Name, string Package, string Type)[] KnownAdSdks =
+        {
+            ("Unity Ads", "com.unity.ads", "UnityEngine.Advertisements.Advertisement"),
+            ("LevelPlay", "com.unity.services.levelplay", "Unity.Services.LevelPlay.LevelPlay"),
+            ("ironSource", null, "IronSource"),
+            ("Google AdMob", "com.google.ads.mobile", "GoogleMobileAds.Api.MobileAds"),
+            ("AppLovin MAX", "com.applovin.mediation.ads", "MaxSdk"),
+            ("LevelPlay Helper", "com.wagenheimer.levelplayhelper", null)
+        };
+
+        /// <summary>Ad SDKs in the project, found by UPM package name or by their public entry type.</summary>
+        internal static List<string> DetectAdSdks()
+        {
+            var packages = new HashSet<string>(
+                UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages().Select(p => p.name));
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            var found = new List<string>();
+
+            foreach (var sdk in KnownAdSdks)
+            {
+                bool hasPackage = sdk.Package != null && packages.Contains(sdk.Package);
+                bool hasType = sdk.Type != null && assemblies.Any(a => HasType(a, sdk.Type));
+                if (hasPackage || hasType)
+                    found.Add(sdk.Name);
+            }
+
+            return found;
+        }
+
+        private static bool HasType(System.Reflection.Assembly assembly, string typeName)
+        {
+            try
+            {
+                return assembly.GetType(typeName, false) != null;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private static Section BuildIosSection(TrackingSettings settings)
@@ -561,13 +730,19 @@ namespace Wagenheimer.Tracking.Editor
             bool declare = TrackingDeclaration.DeclaresTracking(
                 settings.Enabled, settings.DeclarationMode, HasDefine(IOSDefines(), settings.ScriptingDefine));
 
+            string notDeclared = settings.RemoveWhenNotDeclared
+                ? "This build does not declare tracking, so the build processor removes NSUserTrackingUsageDescription " +
+                  "and the app never asks for ATT."
+                : "This build does not declare tracking. The build processor leaves NSUserTrackingUsageDescription " +
+                  "as it is (removeWhenNotDeclared is off) and the app never asks for ATT.";
+
             section.Items.Add(new CheckResult
             {
                 Title = "Info.plist key",
                 Status = declare ? CheckStatus.Pass : CheckStatus.Info,
                 Detail = declare
-                    ? "The build processor will write NSUserTrackingUsageDescription with the configured text."
-                    : $"The build processor will {(settings.RemoveWhenNotDeclared ? "remove" : "keep")} the key for this build."
+                    ? "The build processor writes NSUserTrackingUsageDescription with the configured purpose string."
+                    : notDeclared + " The 'Declaration rule' item says whether that is right for this project."
             });
 
             return section;
@@ -657,22 +832,26 @@ namespace Wagenheimer.Tracking.Editor
             var section = new Section
             {
                 Title = "Integration",
-                Description = "Detects ad SDKs that also request ATT."
+                Description = "Ad SDKs in the project and whether they wait for the ATT answer."
             };
+
+            var adSdks = DetectAdSdks();
+            section.Items.Add(new CheckResult
+            {
+                Title = "Ad SDKs",
+                Status = CheckStatus.Info,
+                Detail = adSdks.Count == 0
+                    ? "No ad SDK detected (Unity Ads, LevelPlay/ironSource, AdMob, AppLovin MAX). ATT is only needed when the app shows ads or shares data for tracking."
+                    : $"Detected: {string.Join(", ", adSdks)}. Every ad SDK must start only after the ATT answer, or it reads an empty IDFA."
+            });
+
+            section.Items.Add(BuildAdInitGateItem(settings, adSdks.Count > 0));
 
             var package = UnityEditor.PackageManager.PackageInfo.GetAllRegisteredPackages()
                 .FirstOrDefault(p => p.name == "com.wagenheimer.levelplayhelper");
 
             if (package == null)
-            {
-                section.Items.Add(new CheckResult
-                {
-                    Title = "Ads SDK",
-                    Status = CheckStatus.Info,
-                    Detail = "No LevelPlay Helper package detected. This package still works as the single ATT owner."
-                });
                 return section;
-            }
 
             bool found = TryFindLevelPlayRequest(out bool requestOn, out string prefabPath);
 
@@ -704,6 +883,51 @@ namespace Wagenheimer.Tracking.Editor
             return section;
         }
 
+        private const string ConsentGateSnippet =
+            "yield return Wagenheimer.Tracking.TrackingConsent.WaitUntilResolved(); // before the ad SDK Initialize";
+
+        /// <summary>
+        /// Ad SDKs read the IDFA when they initialize. A project script that starts one without going
+        /// through <c>TrackingConsent</c> initializes before the player answers the ATT alert.
+        /// </summary>
+        private static CheckResult BuildAdInitGateItem(TrackingSettings settings, bool hasAdSdk)
+        {
+            var scan = GetProjectScan();
+            var ungated = scan.AdInitCalls.Where(hit => !scan.ConsentGateFiles.Contains(hit.Path)).ToList();
+
+            var item = new CheckResult { Title = "Ad init waits for ATT" };
+
+            if (scan.AdInitCalls.Count == 0)
+            {
+                item.Status = CheckStatus.Info;
+                item.Detail = hasAdSdk
+                    ? "No ad SDK Initialize call in the project scripts (it may live in a package). " +
+                      "Make sure that code waits for TrackingConsent before initializing."
+                    : "No ad SDK Initialize call in the project scripts.";
+                return item.WithFacts(ConsentGateSnippet);
+            }
+
+            if (ungated.Count == 0)
+            {
+                item.Status = CheckStatus.Pass;
+                item.Detail = $"{scan.AdInitCalls.Count} ad SDK Initialize call(s), all in scripts that use TrackingConsent.";
+                foreach (var hit in scan.AdInitCalls.Take(3))
+                    item.Facts.Add(hit.ToString());
+                return item;
+            }
+
+            item.Status = settings.Enabled ? CheckStatus.Warning : CheckStatus.Info;
+            item.Detail = $"{ungated.Count} ad SDK Initialize call(s) in scripts that never reference TrackingConsent. " +
+                          "The SDK starts before the player answers the ATT alert, so the first session runs without " +
+                          "the IDFA. Wait for TrackingConsent.WaitUntilResolved() before calling it.";
+            item.ActionLabel = "Open first";
+            item.Action = () => OpenHit(ungated[0]);
+            foreach (var hit in ungated.Take(3))
+                item.Facts.Add(hit.ToString());
+            item.Facts.Add("Fix: " + ConsentGateSnippet);
+            return item;
+        }
+
         private static Section BuildRuntimeSection(TrackingSettings settings)
         {
             var section = new Section
@@ -717,7 +941,8 @@ namespace Wagenheimer.Tracking.Editor
                 Title = "Consent gate",
                 Status = settings.Enabled ? CheckStatus.Pass : CheckStatus.Info,
                 Detail = settings.Enabled
-                    ? "TrackingConsent.WaitUntilResolved() blocks ad SDK initialization until the answer is known."
+                    ? "TrackingConsent.WaitUntilResolved() completes once the ATT answer is known. It only protects " +
+                      "the ad SDKs whose initialization waits for it (see 'Ad init waits for ATT')."
                     : "The master switch is off; the gate resolves immediately."
             });
 
@@ -783,10 +1008,30 @@ namespace Wagenheimer.Tracking.Editor
             public override string ToString() => $"{Path}:{Line} — {Text}";
         }
 
+        private static readonly Regex AdInitPattern = new Regex(
+            @"\bAdvertisement\.Initialize\s*\(|\bLevelPlay\.Init\s*\(|\bIronSource\.Agent\.init\s*\(|" +
+            @"\bMobileAds\.Initialize\s*\(|\bMaxSdk\.InitializeSdk\s*\(",
+            RegexOptions.Compiled);
+
+        private static readonly Regex DefineDirectivePattern = new Regex(
+            @"^#\s*(?:if|elif)\b(.*)$", RegexOptions.Compiled);
+
+        private static readonly Regex IdentifierPattern = new Regex(@"[A-Za-z_][A-Za-z0-9_]*", RegexOptions.Compiled);
+
         private sealed class ProjectScan
         {
             public readonly List<ScriptHit> PlistWriters = new List<ScriptHit>();
             public readonly List<ScriptHit> AttRequesters = new List<ScriptHit>();
+
+            /// <summary>Project lines that start an ad SDK (Initialize/Init calls).</summary>
+            public readonly List<ScriptHit> AdInitCalls = new List<ScriptHit>();
+
+            /// <summary>Project scripts that reference TrackingConsent (the consent gate).</summary>
+            public readonly HashSet<string> ConsentGateFiles = new HashSet<string>(StringComparer.Ordinal);
+
+            /// <summary>Symbols used in #if/#elif directives of project scripts.</summary>
+            public readonly HashSet<string> DefineMentions = new HashSet<string>(StringComparer.Ordinal);
+
             public double Timestamp;
         }
 
@@ -863,6 +1108,19 @@ namespace Wagenheimer.Tracking.Editor
 
                         if (IsAttRequestLine(line))
                             scan.AttRequesters.Add(new ScriptHit(assetPath, lineNumber, line.Trim()));
+
+                        if (AdInitPattern.IsMatch(line))
+                            scan.AdInitCalls.Add(new ScriptHit(assetPath, lineNumber, line.Trim()));
+
+                        if (line.IndexOf("TrackingConsent", StringComparison.Ordinal) >= 0)
+                            scan.ConsentGateFiles.Add(assetPath);
+
+                        var directive = DefineDirectivePattern.Match(line);
+                        if (directive.Success)
+                        {
+                            foreach (Match symbol in IdentifierPattern.Matches(directive.Groups[1].Value))
+                                scan.DefineMentions.Add(symbol.Value);
+                        }
                     }
                 }
                 catch (Exception)

@@ -84,8 +84,10 @@ Requirements:
 2. `Tools > Wagenheimer > Tracking > Create Settings Asset...` (creates
    `Assets/Resources/Wagenheimer/TrackingSettings.asset`).
 3. In the settings:
-   - leave **Declaration Mode** on `ScriptingDefine` and set the define your iOS build profile
-     applies (for example `FTDOTD_TRACKING`);
+   - leave **Declaration Mode** on `ScriptingDefine` and add the define (default
+     `WAGENHEIMER_TRACKING`) to the iOS Scripting Define Symbols, or to the iOS build profile, of every
+     build that shows ads. Settings created before 0.7 use the old default `FTDOTD_TRACKING`; the
+     checker offers a one-click rename when nothing applies it;
    - review the **Purpose String** — Apple rejects vague descriptions;
    - keep **Fail Build On Invalid Configuration** enabled.
 4. Open `Tools > Wagenheimer > Tracking > Tracking Checker...` and fix every **FAIL**.
@@ -118,8 +120,8 @@ Without an asset the package uses safe defaults and logs a warning.
 |---|---|
 | `enabled` | Master switch. Off = no request, no plist write, overlay reports N/A. |
 | `declarationMode` | `Never`, `Always` or `ScriptingDefine`. Decides whether a build declares tracking (and therefore whether the key is written). |
-| `scriptingDefine` | Define inspected by `ScriptingDefine` mode (e.g. `FTDOTD_TRACKING`). |
-| `adsDefine` | Build profile define that marks an ad-supported build (e.g. `FTDOTD_MONETIZATION`). When set, every iOS profile in `ProjectBuildConfig` that applies it must also apply `scriptingDefine`. Empty = profile rule off. |
+| `scriptingDefine` | Define inspected by `ScriptingDefine` mode (default `WAGENHEIMER_TRACKING`). |
+| `adsDefine` | Build profile define that marks an ad-supported build (e.g. `GAME_ADS`). When set, every iOS profile in `ProjectBuildConfig` that applies it must also apply `scriptingDefine`. Empty = profile rule off. |
 | `requirementMode` | Runtime requirement: `Auto` (plist key present), `ForceRequired` (QA), `ForceNotRequired`. |
 | `requestOnBoot` | `true`: request when the status is `NotDetermined`. `false`: only read the status. |
 | `requireTracking` | Marks ATT as a **release requirement**: the checker fails (not warns) and the iOS pre-build blocks the build while a mandatory item fails. See [Mandatory mode](#mandatory-mode-single-source-of-truth). |
@@ -278,11 +280,11 @@ type and validates every profile. The only configuration is in `TrackingSettings
 
 | Field | Meaning |
 |---|---|
-| `scriptingDefine` | define that means "this build declares ATT" (e.g. `FTDOTD_TRACKING`). |
-| `adsDefine` | define that means "this build ships ads" (e.g. `FTDOTD_MONETIZATION`). |
+| `scriptingDefine` | define that means "this build declares ATT" (default `WAGENHEIMER_TRACKING`). |
+| `adsDefine` | define that means "this build ships ads" (e.g. `GAME_ADS`). |
 
 A profile that applies `adsDefine` must also apply `scriptingDefine`. The pipeline's removal syntax
-counts as absent (`!FTDOTD_MONETIZATION` / `-FTDOTD_MONETIZATION`), so the same rule works for Full
+counts as absent (`!GAME_ADS` / `-GAME_ADS`), so the same rule works for Full
 profiles that remove a define inherited from ProjectSettings.
 
 The rule is evaluated per profile, so iOS (Free) and iOS (Full) are checked independently, with a

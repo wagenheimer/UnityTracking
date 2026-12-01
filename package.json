@@ -22,8 +22,22 @@
   "wagenheimer": {
     "defines": [
       {
+        "symbol": "WAGENHEIMER_TRACKING",
+        "description": "Default App Tracking Transparency define of com.wagenheimer.tracking (configurable in TrackingSettings). Marks an iOS build that declares tracking: the build writes NSUserTrackingUsageDescription and requests ATT. If the game renamed it in TrackingSettings, document the new symbol in the game's own defines.",
+        "scope": "global",
+        "forbiddenWhen": [
+          "android",
+          "desktop",
+          "webgl"
+        ],
+        "platforms": [
+          "iOS"
+        ],
+        "severity": "warning"
+      },
+      {
         "symbol": "FTDOTD_TRACKING",
-        "description": "Default App Tracking Transparency define of com.wagenheimer.tracking (configurable in TrackingSettings). Compiles the ATT prompt and the IDFA-based tracking on iOS. If the game renamed it in TrackingSettings, document the new symbol in the game's own defines.",
+        "description": "Legacy default tracking define of com.wagenheimer.tracking (before 0.7). Same meaning as WAGENHEIMER_TRACKING for TrackingSettings assets created before the rename.",
         "scope": "global",
         "forbiddenWhen": [
           "android",

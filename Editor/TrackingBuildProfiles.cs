@@ -94,7 +94,7 @@ namespace Wagenheimer.Tracking.Editor
                 yield return new TrackingRequirement(
                     "iOS build profiles",
                     TrackingRequirementStatus.Info,
-                    "Profile rule disabled. Set 'ads define' in TrackingSettings (for example FTDOTD_MONETIZATION) " +
+                    "Profile rule disabled. Set 'ads define' in TrackingSettings (for example GAME_ADS) " +
                     "so every iOS profile that ships ads is required to declare tracking.")
                     .WithFacts($"Tracking define: {settings.ScriptingDefine}");
                 yield break;
