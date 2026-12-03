@@ -1,3 +1,4 @@
+using System.Linq;
 using UnityEditor;
 using UnityEngine;
 
@@ -45,6 +46,8 @@ namespace Wagenheimer.Tracking.Editor
                     string.IsNullOrWhiteSpace(settings.PurposeString) ? MessageType.Error : MessageType.Warning);
             }
 
+            DrawLocalization(settings);
+
             if (settings.RequireTracking)
             {
                 EditorGUILayout.HelpBox(
@@ -75,6 +78,70 @@ namespace Wagenheimer.Tracking.Editor
                     Debug.Log("[Tracking] Checker report copied to the clipboard.");
                 }
             }
+        }
+
+        /// <summary>Summarizes the localized purpose strings and offers to seed editable overrides.</summary>
+        private void DrawLocalization(TrackingSettings settings)
+        {
+            var review = TrackingPurposeReview.Inspect(settings);
+            if (!review.Enabled)
+            {
+                EditorGUILayout.HelpBox(
+                    "Localized purpose string is off: every player sees the English text.", MessageType.None);
+                return;
+            }
+
+            var problems = review.Describe();
+            string summary = $"Localized purpose string: {review.Ready.Count} language(s) " +
+                             $"({(review.Ready.Count > 0 ? string.Join(", ", review.Ready) : "none")}) written to " +
+                             "<lang>.lproj/InfoPlist.strings and CFBundleLocalizations. iOS translates the alert buttons itself.";
+
+            EditorGUILayout.HelpBox(
+                problems.Count == 0 ? summary : summary + "\n\n" + string.Join("\n", problems),
+                review.HasErrors ? MessageType.Error : review.HasWarnings ? MessageType.Warning : MessageType.Info);
+
+            if (review.Stale.Count == 0 && review.Missing.Count == 0)
+                return;
+
+            if (GUILayout.Button("Add overrides for languages without their own text", GUILayout.Height(22)))
+                AddMissingOverrides(review);
+        }
+
+        /// <summary>
+        /// Adds an override per stale or missing language, prefilled with the built-in translation (when one
+        /// exists) so the text can be adapted instead of typed from scratch.
+        /// </summary>
+        private void AddMissingOverrides(TrackingPurposeReview review)
+        {
+            serializedObject.Update();
+            var list = serializedObject.FindProperty("purposeStringOverrides");
+            if (list == null)
+                return;
+
+            foreach (string language in review.Stale.Concat(review.Missing))
+            {
+                bool exists = false;
+                for (int i = 0; i < list.arraySize; i++)
+                {
+                    var entry = list.GetArrayElementAtIndex(i).FindPropertyRelative("language");
+                    if (entry != null && string.Equals(entry.stringValue?.Trim(), language, System.StringComparison.OrdinalIgnoreCase))
+                    {
+                        exists = true;
+                        break;
+                    }
+                }
+
+                if (exists)
+                    continue;
+
+                int index = list.arraySize;
+                list.InsertArrayElementAtIndex(index);
+                var element = list.GetArrayElementAtIndex(index);
+                element.FindPropertyRelative("language").stringValue = language;
+                element.FindPropertyRelative("text").stringValue = TrackingPurposeTranslations.Get(language) ?? string.Empty;
+            }
+
+            serializedObject.ApplyModifiedProperties();
         }
     }
 }

@@ -16,6 +16,15 @@ namespace Wagenheimer.Tracking.Editor
         public string platform;
         public bool declaresTracking;
         public bool purposeStringWritten;
+
+        /// <summary>Languages written to <c>&lt;lang&gt;.lproj/InfoPlist.strings</c> (empty when localization is off).</summary>
+        public string[] localizedLanguages = new string[0];
+
+        /// <summary>Listed languages skipped because their text was missing, empty or their code invalid.</summary>
+        public string[] missingLanguages = new string[0];
+
+        /// <summary>Languages whose purpose key was removed because the build does not declare tracking.</summary>
+        public string[] removedLanguages = new string[0];
         public string timestampUtc;
         public string unityVersion;
         public string packageVersion;

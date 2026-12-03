@@ -10,7 +10,8 @@ A single, reusable owner for **App Tracking Transparency (ATT)** in Unity iOS bu
 
 - Runtime consent gate with a request history and a safe re-request path.
 - Native iOS probe (`ATTrackingManager`, `NSUserTrackingUsageDescription`).
-- Build processor that writes/removes the purpose string from the generated `Info.plist`.
+- Build processor that writes/removes the purpose string from the generated `Info.plist`, translated
+  into 13 languages through `<lang>.lproj/InfoPlist.strings` (iOS translates the alert buttons itself).
 - Automated editor **checker** with pass/warn/fail findings, fix actions and a copyable report.
 - Runtime **UI Toolkit debug overlay** (`F9` / `TRACK DBG`): status, history, checks, re-request, Settings deep link, zoom and maximize.
 - Ads-agnostic: any SDK that needs the advertising identifier waits for the answer through `TrackingConsent.WaitUntilResolved`.
@@ -25,6 +26,7 @@ A single, reusable owner for **App Tracking Transparency (ATT)** in Unity iOS bu
 - [Settings](#settings)
 - [Runtime API](#runtime-api)
 - [Build Processor](#build-processor)
+- [Localized purpose string](#localized-purpose-string)
 - [Editor Checker](#editor-checker)
 - [Mandatory mode (single source of truth)](#mandatory-mode-single-source-of-truth)
 - [Runtime Debug Overlay](#runtime-debug-overlay)
@@ -132,7 +134,10 @@ Without an asset the package uses safe defaults and logs a warning.
 |---|---|
 | `writePurposeString` | Write `NSUserTrackingUsageDescription` when the build declares tracking. |
 | `purposeString` | The text written to the key. Never ship the placeholder. |
-| `removeWhenNotDeclared` | Remove the key from builds that do not declare tracking (Full games, etc.). |
+| `localizePurposeString` | Also write `<lang>.lproj/InfoPlist.strings` so the alert text follows the player's language. See [Localized purpose string](#localized-purpose-string). |
+| `purposeStringLanguages` | `.lproj` languages to write (default: all 13 built-in). Keep only the languages the game ships: the App Store lists the binary's localizations. |
+| `purposeStringOverrides` | Per-language text (`language` + `text`). Overrides a built-in translation or adds a language. Required for every language when `purposeString` is customized. |
+| `removeWhenNotDeclared` | Remove the key, **and its localized entries**, from builds that do not declare tracking (Full games, etc.). |
 | `failBuildOnInvalidConfiguration` | Fail the build instead of shipping a broken ATT declaration. |
 
 ### Timing
@@ -231,11 +236,62 @@ The overlay explains this and offers **Open app settings**.
   item (project requirements, single-owner rules, build safety) blocks the build regardless of
   `failBuildOnInvalidConfiguration`.
 - **Post-build** (`callbackOrder 1001`, after SDK processors): writes or removes
-  `NSUserTrackingUsageDescription` from the generated `Info.plist`, verifies the result, and
-  records `Library/Wagenheimer.Tracking/last-build.json` for the checker.
+  `NSUserTrackingUsageDescription` from the generated `Info.plist` and from every
+  `<lang>.lproj/InfoPlist.strings`, verifies the result, and records
+  `Library/Wagenheimer.Tracking/last-build.json` (including the languages written) for the checker.
 
 The declaration rule is evaluated against the scripting defines of the build target, so the same
 project can ship a Free build that declares tracking and a Full build that does not.
+
+---
+
+## Localized purpose string
+
+iOS translates the ATT alert's title and buttons by itself; only the purpose text comes from the
+app. With `localizePurposeString` on (the default), a build that declares tracking gets:
+
+- the English `purposeString` as the base `Info.plist` value (shown when no language matches);
+- `<lang>.lproj/InfoPlist.strings` with `"NSUserTrackingUsageDescription" = "...";` for every
+  language in `purposeStringLanguages` (UTF-8, quotes and backslashes escaped). An existing file is
+  **merged**: other keys, such as a localized app name, are kept;
+- each `<lang>.lproj` folder added to the Xcode project as a folder reference copied by the app
+  target (`Unity-iPhone`), so it lands in the bundle;
+- the languages added to `CFBundleLocalizations` (`Info.plist`) and to the project's `knownRegions`.
+
+Text per language: a non-empty override wins, then `en` uses `purposeString`, then the built-in
+translation. Built-in translations of the default English text:
+
+`en`, `pt-BR`, `pt`, `es`, `fr`, `de`, `it`, `nl`, `ja`, `ko`, `zh-Hans`, `zh-Hant`, `ru`.
+
+Use iOS folder names (`pt-BR`, not `pt-br` or `pt_BR`; `zh-Hans`, not `zh-CN`). A device in
+Portuguese (Portugal) falls back to `pt`, one in Brazilian Portuguese to `pt-BR`.
+
+> **Trim the list to the game's languages.** The App Store reads the localizations in the binary,
+> so every language written here is listed on the product page. A game that ships English, German,
+> French, Dutch, Korean and Portuguese should list `en, de, fr, nl, ko, pt-BR, pt`.
+
+> **Custom English text?** The built-in translations translate the *default* sentence, so they are
+> **not written** once `purposeString` is changed: those languages fall back to the English text
+> (never a translation that says something else). The checker and the build warn and list them;
+> the inspector's **Add overrides for languages without their own text** button seeds overrides
+> with the default translation as a starting point, and a language is written again only once its
+> override differs from that default translation.
+
+The package is the single owner of `NSUserTrackingUsageDescription`, so a language it does not
+write in this build loses the key: a language dropped from the list (append builds), a stale one,
+or every language when localization is off. When the build does not declare tracking
+(`removeWhenNotDeclared`), the key is removed from every `<lang>.lproj/InfoPlist.strings`. A file
+left empty is deleted with its folder reference.
+`CFBundleLocalizations` is not trimmed, because the game may rely on it.
+
+Why folder references and not an `InfoPlist.strings` variant group: Unity's Xcode template already
+has an `InfoPlist.strings` variant group for the test target, and `PBXProject.AddLocaleVariantFile`
+reuses it by name, which makes Xcode produce the same `en.lproj/InfoPlist.strings` twice.
+
+The checker reports the languages that will be written and flags missing text, invalid codes and
+stale translations (**Configuration → Localized purpose string**), then lists the languages found
+in the last build (**Last build → Localized purpose strings**). A listed language without text fails
+the pre-build with `failBuildOnInvalidConfiguration`.
 
 ---
 
@@ -248,10 +304,10 @@ Sections:
 1. **Mandatory** — the policy switch (`requireTracking`), the project requirements registered through
    `TrackingRequirements.SetProvider(...)` and the two single-owner scans (plist key and ATT request).
 2. **Configuration** — settings asset, master switch, declaration mode/define, purpose string,
-   build safety, timing and overlay values.
+   localized purpose strings, build safety, timing and overlay values.
 3. **iOS readiness** — `com.unity.ads.ios-support`, native plugin, minimum iOS version.
-4. **Last build** — reads `last-build.json` and verifies the generated `Info.plist` key and the
-   `AppTrackingTransparency.framework` link. You can also point it at any build folder.
+4. **Last build** — reads `last-build.json` and verifies the generated `Info.plist` key, the
+   `<lang>.lproj/InfoPlist.strings` translations and the `AppTrackingTransparency.framework` link. You can also point it at any build folder.
 5. **Integration** — detects the LevelPlay Helper prefab and warns when its own ATT request is
    still enabled (double owner), with a one-click fix.
 6. **Runtime** — how to validate on device.

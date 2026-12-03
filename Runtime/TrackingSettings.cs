@@ -1,7 +1,30 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace Wagenheimer.Tracking
 {
+    /// <summary>A per-language purpose string (<c>language</c> is the iOS <c>.lproj</c> name).</summary>
+    [Serializable]
+    public sealed class PurposeStringTranslation
+    {
+        [Tooltip("iOS localization folder name: en, pt-BR, pt, es, fr, de, zh-Hans, zh-Hant...")]
+        public string language = string.Empty;
+
+        [TextArea(2, 4)]
+        public string text = string.Empty;
+
+        public PurposeStringTranslation()
+        {
+        }
+
+        public PurposeStringTranslation(string language, string text)
+        {
+            this.language = language;
+            this.text = text;
+        }
+    }
+
     /// <summary>How a build decides whether it declares tracking in App Privacy.</summary>
     public enum TrackingDeclarationMode
     {
@@ -49,8 +72,7 @@ namespace Wagenheimer.Tracking
         /// </summary>
         public const string LegacyDefaultDefine = "FTDOTD_TRACKING";
 
-        public const string DefaultPurposeString =
-            "Your advertising identifier is used to show you ads based on your interests and to measure ad performance.";
+        public const string DefaultPurposeString = TrackingPurposeTranslations.DefaultEnglish;
 
         private const string PrefsPrefix = "Wagenheimer.Tracking.OverlayScale";
 
@@ -91,6 +113,21 @@ namespace Wagenheimer.Tracking
         [Tooltip("Text written to NSUserTrackingUsageDescription. Apple rejects missing or vague descriptions.")]
         [TextArea(2, 5)]
         [SerializeField] private string purposeString = DefaultPurposeString;
+
+        [Tooltip("Also write <lang>.lproj/InfoPlist.strings so the ATT alert text appears in the player's " +
+                 "language. iOS already translates the alert buttons. English stays the base Info.plist value.")]
+        [SerializeField] private bool localizePurposeString = true;
+
+        [Tooltip("Languages written as <lang>.lproj (iOS folder names: en, pt-BR, pt, es, fr, de, it, nl, ja, ko, " +
+                 "zh-Hans, zh-Hant, ru...). Every language here is added to CFBundleLocalizations, and the App Store " +
+                 "lists the binary's localizations, so keep only the languages the game ships.")]
+        [SerializeField] private List<string> purposeStringLanguages =
+            new List<string>(TrackingPurposeTranslations.BuiltInLanguages);
+
+        [Tooltip("Per-language text. Overrides the built-in translation, or adds a language the package does " +
+                 "not translate. Required for every language when the English purpose string is customized.")]
+        [SerializeField] private List<PurposeStringTranslation> purposeStringOverrides =
+            new List<PurposeStringTranslation>();
 
         [Tooltip("Remove the key from builds that do not declare tracking (Full games, etc.).")]
         [SerializeField] private bool removeWhenNotDeclared = true;
@@ -172,6 +209,99 @@ namespace Wagenheimer.Tracking
         public bool RequireTracking => requireTracking;
         public bool WritePurposeString => writePurposeString;
         public string PurposeString => purposeString;
+        public bool LocalizePurposeString => localizePurposeString;
+
+        /// <summary>Configured <c>.lproj</c> languages, trimmed, without blanks or duplicates.</summary>
+        public IReadOnlyList<string> PurposeStringLanguages
+        {
+            get
+            {
+                var result = new List<string>();
+                if (purposeStringLanguages == null)
+                    return result;
+
+                foreach (string language in purposeStringLanguages)
+                {
+                    if (string.IsNullOrWhiteSpace(language))
+                        continue;
+
+                    string trimmed = language.Trim();
+                    if (!result.Exists(l => string.Equals(l, trimmed, StringComparison.OrdinalIgnoreCase)))
+                        result.Add(trimmed);
+                }
+
+                return result;
+            }
+        }
+
+        public IReadOnlyList<PurposeStringTranslation> PurposeStringOverrides =>
+            purposeStringOverrides ?? new List<PurposeStringTranslation>();
+
+        /// <summary>
+        /// The text for <paramref name="language"/>: a non-empty override wins, then English uses the base
+        /// purpose string, then the built-in translation. <see cref="PurposeStringSource.Missing"/> otherwise.
+        /// </summary>
+        public LocalizedPurposeString ResolvePurposeString(string language)
+        {
+            string code = (language ?? string.Empty).Trim();
+            string builtIn = TrackingPurposeTranslations.Get(code);
+
+            // A translation of the default text must never ship next to a different English text:
+            // the player would read a disclosure the app does not make. Those languages fall back to English.
+            bool customBase = HasCustomBasePurposeString;
+
+            if (purposeStringOverrides != null)
+            {
+                foreach (var entry in purposeStringOverrides)
+                {
+                    if (entry == null || string.IsNullOrWhiteSpace(entry.text))
+                        continue;
+
+                    if (!string.Equals((entry.language ?? string.Empty).Trim(), code, StringComparison.OrdinalIgnoreCase))
+                        continue;
+
+                    string text = LocalizedPurposeString.Normalize(entry.text);
+                    bool translatesDefault = builtIn != null && text == builtIn;
+                    return customBase && translatesDefault
+                        ? new LocalizedPurposeString(code, null, PurposeStringSource.Stale)
+                        : new LocalizedPurposeString(code, text, PurposeStringSource.Override);
+                }
+            }
+
+            if (string.Equals(code, TrackingPurposeTranslations.BaseLanguage, StringComparison.OrdinalIgnoreCase))
+            {
+                return new LocalizedPurposeString(
+                    code, LocalizedPurposeString.Normalize(purposeString), PurposeStringSource.Base);
+            }
+
+            if (builtIn == null)
+                return new LocalizedPurposeString(code, null, PurposeStringSource.Missing);
+
+            return customBase
+                ? new LocalizedPurposeString(code, null, PurposeStringSource.Stale)
+                : new LocalizedPurposeString(code, builtIn, PurposeStringSource.BuiltIn);
+        }
+
+        /// <summary>Resolves every configured language (empty when localization is off).</summary>
+        public IReadOnlyList<LocalizedPurposeString> ResolvePurposeStrings()
+        {
+            var result = new List<LocalizedPurposeString>();
+            if (!localizePurposeString)
+                return result;
+
+            foreach (string language in PurposeStringLanguages)
+                result.Add(ResolvePurposeString(language));
+
+            return result;
+        }
+
+        /// <summary>
+        /// True when the English text is no longer the package default, so the built-in translations
+        /// (which translate the default) do not say the same thing.
+        /// </summary>
+        public bool HasCustomBasePurposeString =>
+            !string.Equals((purposeString ?? string.Empty).Trim(), DefaultPurposeString, StringComparison.Ordinal);
+
         public bool RemoveWhenNotDeclared => removeWhenNotDeclared;
         public bool FailBuildOnInvalidConfiguration => failBuildOnInvalidConfiguration;
         public float InitialDelaySeconds => Mathf.Max(0f, initialDelaySeconds);

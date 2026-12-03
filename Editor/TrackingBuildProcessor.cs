@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Text;
 using UnityEditor;
 using UnityEditor.Build;
@@ -17,8 +18,9 @@ namespace Wagenheimer.Tracking.Editor
     /// Pre-build: fails a build that declares tracking but cannot produce a valid key (missing
     /// purpose string, missing iOS binding or missing native plugin).
     ///
-    /// Post-build (order 1001, after ad SDK processors): writes or removes the key, verifies the
-    /// generated plist and records the result for <see cref="TrackingChecker"/>.
+    /// Post-build (order 1001, after ad SDK processors): writes or removes the key and its
+    /// <c>&lt;lang&gt;.lproj/InfoPlist.strings</c> translations, verifies the generated plist and records the
+    /// result for <see cref="TrackingChecker"/>.
     /// </summary>
     internal sealed class TrackingBuildProcessor : IPreprocessBuildWithReport, IPostprocessBuildWithReport
     {
@@ -61,6 +63,17 @@ namespace Wagenheimer.Tracking.Editor
             string issue = TrackingChecker.ValidatePurposeString(settings.PurposeString);
             if (issue != null)
                 Report($"This iOS build declares tracking but the purpose string is invalid: {issue}", settings);
+
+            var localization = TrackingPurposeReview.Inspect(settings);
+            if (localization.HasErrors)
+            {
+                Report("This iOS build declares tracking but some localized purpose strings cannot be written: " +
+                       string.Join(" ", localization.Describe()), settings);
+            }
+            else if (localization.HasWarnings)
+            {
+                Debug.LogWarning("[Tracking] Localized purpose strings: " + string.Join(" ", localization.Describe()));
+            }
 
             if (Type.GetType("Unity.Advertisement.IosSupport.ATTrackingStatusBinding, Unity.Advertisement.IosSupport") == null)
             {
@@ -160,9 +173,11 @@ namespace Wagenheimer.Tracking.Editor
 
             string path = report.summary.outputPath;
             bool written = false;
+            var localized = new TrackingPurposeLocalization.Outcome();
 
 #if UNITY_IOS
             written = ApplyPurposeString(path, settings, shouldWrite, shouldRemove);
+            localized = ApplyLocalizedPurposeStrings(path, settings, shouldWrite && written, shouldRemove);
 #else
             Debug.LogWarning(
                 "[Tracking] iOS post-process skipped: the Xcode project can only be edited from an iOS build on macOS.");
@@ -174,6 +189,9 @@ namespace Wagenheimer.Tracking.Editor
                 platform = report.summary.platform.ToString(),
                 declaresTracking = declares,
                 purposeStringWritten = written,
+                localizedLanguages = localized.Written.ToArray(),
+                missingLanguages = localized.Missing.Concat(localized.Invalid).ToArray(),
+                removedLanguages = localized.Removed.ToArray(),
                 timestampUtc = DateTime.UtcNow.ToString("o"),
                 unityVersion = Application.unityVersion,
                 packageVersion = TrackingPackageInfo.Version
@@ -250,6 +268,49 @@ namespace Wagenheimer.Tracking.Editor
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// Writes <c>&lt;lang&gt;.lproj/InfoPlist.strings</c> for every configured language (only once the base
+        /// key is in Info.plist), or removes the localized key from a build that does not declare tracking.
+        /// </summary>
+        private static TrackingPurposeLocalization.Outcome ApplyLocalizedPurposeStrings(
+            string path, TrackingSettings settings, bool write, bool remove)
+        {
+            if (string.IsNullOrEmpty(path) || (!write && !remove))
+                return new TrackingPurposeLocalization.Outcome();
+
+            var outcome = TrackingPurposeLocalization.Apply(path, settings.ResolvePurposeStrings(), write, remove);
+
+            if (outcome.Written.Count > 0)
+            {
+                Debug.Log($"[Tracking] Localized NSUserTrackingUsageDescription written for {outcome.Written.Count} " +
+                          $"language(s): {string.Join(", ", outcome.Written)} (<lang>.lproj/InfoPlist.strings, CFBundleLocalizations).");
+            }
+
+            if (outcome.Removed.Count > 0)
+            {
+                Debug.Log($"[Tracking] Localized NSUserTrackingUsageDescription removed from {string.Join(", ", outcome.Removed)}: " +
+                          (write ? "localization is off." : "this build does not declare tracking."));
+            }
+
+            if (outcome.Stale.Count > 0)
+            {
+                Debug.LogWarning(
+                    $"[Tracking] Localized purpose string not written for {string.Join(", ", outcome.Stale)}: the English " +
+                    "text is customized and only the translation of the default text exists. Those players see the " +
+                    "English text. Add a translated override per language.");
+            }
+
+            var skipped = outcome.Missing.Concat(outcome.Invalid).ToList();
+            if (skipped.Count > 0)
+            {
+                ReportOnPostBuild(
+                    $"Localized purpose string not written for {string.Join(", ", skipped)} (missing text or invalid " +
+                    ".lproj code). Players with those languages see the English text.", settings);
+            }
+
+            return outcome;
         }
 
         private static void ReportOnPostBuild(string message, TrackingSettings settings)

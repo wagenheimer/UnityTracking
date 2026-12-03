@@ -430,6 +430,8 @@ namespace Wagenheimer.Tracking.Editor
                 $"Chars: {settings.PurposeString.Length}",
                 "Written to NSUserTrackingUsageDescription only for builds that declare tracking."));
 
+            section.Items.Add(BuildLocalizationItem(settings, settingsPath));
+
             section.Items.Add(new CheckResult
             {
                 Title = "Build safety",
@@ -476,6 +478,56 @@ namespace Wagenheimer.Tracking.Editor
             });
 
             return section;
+        }
+
+        /// <summary>
+        /// The localized purpose strings: which languages the next tracking build writes to
+        /// <c>&lt;lang&gt;.lproj/InfoPlist.strings</c>, and which are missing, invalid or out of date.
+        /// </summary>
+        private static CheckResult BuildLocalizationItem(TrackingSettings settings, string settingsPath)
+        {
+            var review = TrackingPurposeReview.Inspect(settings);
+
+            if (!review.Enabled)
+            {
+                return new CheckResult
+                {
+                    Title = "Localized purpose string",
+                    Status = CheckStatus.Info,
+                    Detail = "Off: every player sees the English text. iOS still translates the alert buttons.",
+                    ActionLabel = "Open settings",
+                    Action = () => OpenSettingsAsset(settingsPath)
+                }.WithFacts("Turn on 'Localize Purpose String' to write <lang>.lproj/InfoPlist.strings.");
+            }
+
+            var problems = review.Describe();
+            CheckStatus status = review.HasErrors
+                ? settings.RequireTracking ? CheckStatus.Fail : CheckStatus.Warning
+                : review.HasWarnings ? CheckStatus.Warning : CheckStatus.Pass;
+
+            var item = new CheckResult
+            {
+                Title = "Localized purpose string",
+                Status = status,
+                Detail = status == CheckStatus.Pass
+                    ? $"{review.Ready.Count} language(s): {string.Join(", ", review.Ready)}."
+                    : string.Join(" ", problems),
+                Mandatory = settings.RequireTracking && review.HasErrors
+            };
+
+            if (status != CheckStatus.Pass)
+            {
+                item.ActionLabel = "Open settings";
+                item.Action = () => OpenSettingsAsset(settingsPath);
+            }
+
+            return item.WithFacts(
+                $"Written: {(review.Ready.Count > 0 ? string.Join(", ", review.Ready) : "(none)")}",
+                $"Missing: {(review.Missing.Count > 0 ? string.Join(", ", review.Missing) : "(none)")}",
+                $"Invalid: {(review.Invalid.Count > 0 ? string.Join(", ", review.Invalid) : "(none)")}",
+                $"Built-in translations available: {string.Join(", ", TrackingPurposeTranslations.BuiltInLanguages)}",
+                "Each language is added to CFBundleLocalizations; the App Store lists the binary's localizations, " +
+                "so keep only the languages the game ships.");
         }
 
         private static string Number(float value) => value.ToString("0.##", CultureInfo.InvariantCulture);
@@ -942,6 +994,8 @@ namespace Wagenheimer.Tracking.Editor
 
             section.Items.Add(item);
 
+            section.Items.Add(BuildLocalizedBuildItem(settings, verification, TrackingLastBuild.Load()));
+
             section.Items.Add(new CheckResult
             {
                 Title = "AppTrackingTransparency.framework",
@@ -967,6 +1021,63 @@ namespace Wagenheimer.Tracking.Editor
             }
 
             return section;
+        }
+
+        /// <summary>
+        /// Compares the <c>.lproj</c> files found in the verified build with what the build declared: every
+        /// configured language for a tracking build, none for a build that does not declare tracking.
+        /// </summary>
+        private static CheckResult BuildLocalizedBuildItem(
+            TrackingSettings settings, BuildVerification verification, TrackingLastBuild last)
+        {
+            var found = verification.LocalizedLanguages;
+            bool sameBuild = last != null && string.Equals(last.path, verification.Path, StringComparison.Ordinal);
+
+            // Expected languages: what the build processor reported for this folder, else what the settings say now.
+            var expected = sameBuild && last.localizedLanguages != null && last.localizedLanguages.Length > 0
+                ? last.localizedLanguages.ToList()
+                : TrackingPurposeReview.Inspect(settings).Ready;
+
+            var item = new CheckResult { Title = "Localized purpose strings (InfoPlist.strings)" };
+
+            if (!verification.ExpectedDeclares)
+            {
+                item.Status = found.Count == 0 ? CheckStatus.Pass : CheckStatus.Fail;
+                item.Detail = found.Count == 0
+                    ? "No .lproj/InfoPlist.strings holds the purpose key, as expected for a build without tracking."
+                    : $"This build does not declare tracking, but {string.Join(", ", found)} still hold NSUserTrackingUsageDescription.";
+            }
+            else if (!settings.LocalizePurposeString && found.Count == 0)
+            {
+                item.Status = CheckStatus.Info;
+                item.Detail = "Localization is off: only the English base text is in the build.";
+            }
+            else
+            {
+                var absent = expected.Where(l => !found.Contains(l)).ToList();
+                item.Status = absent.Count == 0 && found.Count > 0 ? CheckStatus.Pass : CheckStatus.Warning;
+                item.Detail = absent.Count == 0 && found.Count > 0
+                    ? $"{found.Count} language(s) in the build: {string.Join(", ", found)}."
+                    : found.Count == 0
+                        ? "No <lang>.lproj/InfoPlist.strings with the purpose key: players see the English text. " +
+                          "Rebuild for iOS (the files are written by the post-build step on an iOS build)."
+                        : $"Missing from the build: {string.Join(", ", absent)}. Rebuild for iOS.";
+            }
+
+            item.WithFacts(
+                $"Found in build: {(found.Count > 0 ? string.Join(", ", found) : "(none)")}",
+                $"Expected: {(verification.ExpectedDeclares && expected.Count > 0 ? string.Join(", ", expected) : "(none)")}");
+
+            if (sameBuild && last.missingLanguages != null && last.missingLanguages.Length > 0)
+                item.WithFacts($"Skipped by the last build (no valid text): {string.Join(", ", last.missingLanguages)}");
+
+            if (item.Status != CheckStatus.Pass)
+            {
+                item.ActionLabel = "Re-verify";
+                item.Action = VerifyFolder;
+            }
+
+            return item;
         }
 
         private static Section BuildIntegrationSection(TrackingSettings settings)
@@ -1339,14 +1450,21 @@ namespace Wagenheimer.Tracking.Editor
         }
 
         /// <summary>Returns null when the purpose string is acceptable, otherwise a message.</summary>
-        internal static string ValidatePurposeString(string purpose)
+        internal static string ValidatePurposeString(string purpose) => ValidatePurposeString(purpose, null);
+
+        /// <summary>
+        /// Same rules for a translation; Japanese, Korean and Chinese say more per character, so their
+        /// minimum length is lower.
+        /// </summary>
+        internal static string ValidatePurposeString(string purpose, string language)
         {
             if (string.IsNullOrWhiteSpace(purpose))
                 return "The purpose string is empty. iOS terminates the app when ATT is requested without NSUserTrackingUsageDescription.";
 
             string trimmed = purpose.Trim();
+            int minimum = TrackingPurposeTranslations.IsDenseScript(language) ? 10 : 30;
 
-            if (trimmed.Length < 30)
+            if (trimmed.Length < minimum)
                 return "The purpose string is too short to be meaningful. Apple review rejects vague descriptions.";
 
             if (trimmed.Length > 300)
@@ -1459,6 +1577,7 @@ namespace Wagenheimer.Tracking.Editor
             if (File.Exists(project))
                 verification.FrameworkLinked = File.ReadAllText(project).Contains("AppTrackingTransparency.framework");
 
+            verification.LocalizedLanguages = TrackingPurposeLocalization.FindWrittenLanguages(path);
             return verification;
         }
 
@@ -1576,6 +1695,9 @@ namespace Wagenheimer.Tracking.Editor
             public string PurposeString;
             public bool FrameworkLinked;
             public bool ExpectedDeclares;
+
+            /// <summary>Languages whose <c>&lt;lang&gt;.lproj/InfoPlist.strings</c> holds the purpose key.</summary>
+            public List<string> LocalizedLanguages = new List<string>();
         }
     }
 }
