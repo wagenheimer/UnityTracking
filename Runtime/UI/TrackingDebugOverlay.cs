@@ -96,6 +96,9 @@ namespace Wagenheimer.Tracking
         /// <summary>Creates the overlay if one does not exist. Used by the bootstrap.</summary>
         public static TrackingDebugOverlay CreateIfNeeded()
         {
+            if (DebugOverlayGate.IsStripped)
+                return null;
+
             var existing = FindAnyObjectByType<TrackingDebugOverlay>();
             if (existing != null)
                 return existing;
@@ -111,6 +114,12 @@ namespace Wagenheimer.Tracking
 
         private void Awake()
         {
+            if (DebugOverlayGate.IsStripped)
+            {
+                Destroy(this);
+                return;
+            }
+
             settings = TrackingSettings.Instance;
 
             if (!CanShow)
@@ -155,8 +164,29 @@ namespace Wagenheimer.Tracking
             }
         }
 
+        // Set by the shared Wagenheimer switch (DebugOverlayGate), on top of this overlay's own settings.
+        private bool _hiddenByGate;
+
+        /// <summary>
+        /// Applies the shared "hide every Wagenheimer debug overlay" switch. Returns true while hidden.
+        /// </summary>
+        private bool ApplyGlobalVisibility()
+        {
+            bool hidden = DebugOverlayGate.IsHidden;
+            if (root != null && hidden != _hiddenByGate)
+            {
+                _hiddenByGate = hidden;
+                root.style.display = hidden ? DisplayStyle.None : DisplayStyle.Flex;
+            }
+
+            return hidden;
+        }
+
         private void Update()
         {
+            if (ApplyGlobalVisibility())
+                return;
+
             if (!CanShow)
                 return;
 
