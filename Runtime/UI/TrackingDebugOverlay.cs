@@ -154,8 +154,8 @@ namespace Wagenheimer.Tracking
         {
             TrackingConsent.Changed -= HandleConsentChanged;
 
-            if (document != null)
-                document.panelSettings = null;
+            // Não zerar UIDocument.panelSettings aqui: no Unity 6.7 isso dispara AssertionException
+            // quando o documento já está sendo destruído junto com este componente.
 
             if (panelSettings != null)
             {
