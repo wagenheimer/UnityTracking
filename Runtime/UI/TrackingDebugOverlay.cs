@@ -190,8 +190,10 @@ namespace Wagenheimer.Tracking
             if (!CanShow)
                 return;
 
+#if ENABLE_LEGACY_INPUT_MANAGER // legacy Input throws when only the new Input System is on
             if (Input.GetKeyDown(settings.ToggleKey))
                 SetOpen(!open);
+#endif
 
             // Coming back from Settings may have changed the permission.
             bool focused = Application.isFocused;
