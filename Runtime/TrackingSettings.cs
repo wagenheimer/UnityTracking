@@ -181,13 +181,11 @@ namespace Wagenheimer.Tracking
         [SerializeField] private bool showInReleaseBuilds = false;
 
         [SerializeField] private KeyCode toggleKey = KeyCode.F9;
-        [SerializeField] private bool showFloatingButton = true;
+        [HideInInspector, SerializeField] private bool showFloatingButton = true; // unused: the debug kit owns the button
 
-        [Range(1f, 3f)]
-        [SerializeField] private float mobileScale = 1.6f;
+        [HideInInspector, SerializeField] private float mobileScale = 1.6f; // unused: the debug kit owns the zoom
 
-        [Range(0.75f, 3f)]
-        [SerializeField] private float desktopScale = 1f;
+        [HideInInspector, SerializeField] private float desktopScale = 1f; // unused: the debug kit owns the zoom
 
         // ── Public read API ──────────────────────────────────────────────────
         public bool Enabled => enabled;

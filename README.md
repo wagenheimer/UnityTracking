@@ -13,7 +13,7 @@ A single, reusable owner for **App Tracking Transparency (ATT)** in Unity iOS bu
 - Build processor that writes/removes the purpose string from the generated `Info.plist`, translated
   into 13 languages through `<lang>.lproj/InfoPlist.strings` (iOS translates the alert buttons itself).
 - Automated editor **checker** with pass/warn/fail findings, fix actions and a copyable report.
-- Runtime **UI Toolkit debug overlay** (`F9` / `TRACK DBG`): status, history, checks, re-request, Settings deep link, zoom and maximize.
+- Runtime **debug overlay** (`F9`, requires `com.wagenheimer.debugkit`): status, history, checks, re-request, Settings deep link.
 - Ads-agnostic: any SDK that needs the advertising identifier waits for the answer through `TrackingConsent.WaitUntilResolved`.
 
 ---
@@ -164,8 +164,7 @@ Without an asset the package uses safe defaults and logs a warning.
 | `includeAiPrompt` | Enables the "Copy for AI" action. |
 | `enableDebugOverlay` | Creates the runtime panel. |
 | `showInReleaseBuilds` | Also show it in non-development builds (QA only). |
-| `toggleKey` / `showFloatingButton` | F9 / `TRACK DBG`. |
-| `mobileScale` / `desktopScale` | Initial overlay zoom (adjustable at runtime). |
+| `toggleKey` | Hot key of the overlay page (F9). |
 
 Change any value while playing and press **Refresh** in the overlay (or reload Play mode).
 
@@ -386,8 +385,10 @@ Unity -batchmode -nographics -quit -projectPath "<project>" \
 
 ## Runtime Debug Overlay
 
-- Open with `F9` or the floating `TRACK DBG` button (top-left, border colored by health).
-- Header: drag, `A-`/`A+` zoom (persisted per device), `Max`/`Rest`, close.
+The overlay is a page of the shared debug overlay and needs `com.wagenheimer.debugkit`
+(`https://github.com/wagenheimer/UnityDebugKit.git#v1.0.0`). Without it the package still compiles, with no overlay.
+
+- Open with `F9` or the floating `DEBUG` button, then **ATT / Tracking** (the menu badge shows FAIL/WARN).
 - Cards: diagnosis, ATT (status/answered/history/purpose string), environment/build, checks.
 - Actions: request again, open Settings, read status, clear history, copy report, copy for AI.
 
@@ -402,7 +403,7 @@ For screenshots, trailers or store captures, **Tools ▸ Wagenheimer ▸ Debug O
 every Wagenheimer overlay together (POOLS, console, RATE, SOCIAL, TRACK, ADS, BUILD, IAP):
 
 - **Hide All Debug Overlays**: hides them in Play Mode right away (PlayerPrefs key `Wagenheimer.DebugOverlays.Hidden` = 1);
-  untick it and they come back. Game code can do the same with `DebugOverlayGate.SetHidden(true)`, also in a development build.
+  untick it and they come back. Game code can do the same with `Wagenheimer.DebugKit.DebugKit.SetHidden(true)`, also in a development build.
 - **Strip From Builds (current platform)**: adds the `WAGENHEIMER_NO_DEBUG_OVERLAYS` scripting define, so no overlay is created
   at all, in the Editor or in builds.
 

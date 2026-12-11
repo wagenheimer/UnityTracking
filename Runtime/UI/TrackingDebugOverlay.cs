@@ -1,78 +1,45 @@
+#if WAGENHEIMER_DEBUGKIT
 using System;
 using System.Collections.Generic;
 using System.Text;
 using UnityEngine;
 using UnityEngine.UIElements;
+using Wagenheimer.DebugKit;
 
 namespace Wagenheimer.Tracking
 {
     /// <summary>
-    /// Runtime UI Toolkit overlay for ATT diagnostics.
+    /// ATT diagnostics page of the shared debug overlay (<c>com.wagenheimer.debugkit</c>).
     ///
-    /// Opaque card layout with word wrap and a real scroll view (nothing is clipped), a draggable
-    /// header, `A-`/`A+` zoom persisted per device and a maximize/restore button. It answers
-    /// "was ATT already asked?", shows the native and managed status, the local request history,
-    /// the purpose string, the build identity and every diagnostic check. Project-specific checks
-    /// registered with <see cref="TrackingDiagnostics.AddCheckProvider"/> appear automatically.
+    /// It answers "was ATT already asked?", shows the native and managed status, the local request
+    /// history, the purpose string, the build identity and every diagnostic check. Project-specific
+    /// checks registered with <see cref="TrackingDiagnostics.AddCheckProvider"/> appear automatically.
     /// </summary>
     [AddComponentMenu("Tools/Wagenheimer/Tracking/Tracking Debug Overlay")]
     [DisallowMultipleComponent]
-    public sealed class TrackingDebugOverlay : MonoBehaviour
+    public sealed class TrackingDebugOverlay : DebugModule
     {
-        private const float MinScale = 0.75f;
-        private const float MaxScale = 3f;
-        private const float ScaleStep = 0.25f;
-        private const float RefreshInterval = 0.4f;
-        private const int SortingOrder = 32759;
-        private static readonly Vector2Int BaseReference = new Vector2Int(1920, 1080);
-
-        // ── Palette (same family as the other Wagenheimer debug overlays) ─────
-        private static readonly Color ColorBackground = new Color(0.106f, 0.114f, 0.157f, 0.98f);
-        private static readonly Color ColorPanel = new Color(0.161f, 0.173f, 0.227f, 1f);
-        private static readonly Color ColorPanelBorder = new Color(1f, 1f, 1f, 0.08f);
-        private static readonly Color ColorHeaderTo = new Color(0.204f, 0.463f, 0.902f, 1f);
-        private static readonly Color ColorGreen = new Color(0.298f, 0.851f, 0.392f, 1f);
-        private static readonly Color ColorAmber = new Color(0.984f, 0.749f, 0.141f, 1f);
-        private static readonly Color ColorRed = new Color(0.937f, 0.325f, 0.314f, 1f);
-        private static readonly Color ColorCyan = new Color(0.278f, 0.827f, 0.902f, 1f);
-        private static readonly Color ColorOrange = new Color(1f, 0.596f, 0.145f, 1f);
-        private static readonly Color ColorText = new Color(0.92f, 0.93f, 0.95f, 1f);
-        private static readonly Color ColorTextMuted = new Color(0.62f, 0.65f, 0.71f, 1f);
+        private const float BadgeCacheSeconds = 2f;
 
         // ── State ────────────────────────────────────────────────────────────
         private TrackingSettings settings;
-        private bool open;
-        private bool maximized;
-        private float scale = 1f;
-        private float nextRefresh;
         private string checksSignature = string.Empty;
-        private string lastAction = string.Empty;
         private float lastActionUntil;
-        private bool hadFocus = true;
+        private float nextBadgeCheck;
+        private string badge;
+        private Color badgeColor;
 
-        private bool dragging;
-        private Vector2 dragStartPointer;
-        private Vector2 dragStartWindowPos;
-
-        private PanelSettings panelSettings;
-        private UIDocument document;
-        private VisualElement root;
-        private VisualElement floatingButton;
-        private VisualElement window;
-        private Button maxButton;
-        private Label zoomLabel;
-        private Label lastActionLabel;
-
-        private Pill verdictPill;
+        private Label verdictBadge;
         private VisualElement diagnosisCard;
         private Label diagnosisTitle;
         private Label diagnosisDetail;
         private Label diagnosisFix;
+        private Label lastActionLabel;
 
-        private Pill attStatePill;
-        private Pill attAskedPill;
-        private Pill attFrameworkPill;
-        private Pill attPurposePill;
+        private Label attStatePill;
+        private Label attAskedPill;
+        private Label attFrameworkPill;
+        private Label attPurposePill;
         private Label attNativeValue;
         private Label attManagedValue;
         private Label attResolvedValue;
@@ -80,7 +47,6 @@ namespace Wagenheimer.Tracking
         private Label attFirstValue;
         private Label attLastValue;
         private Label attPurposeValue;
-        private VisualElement attBlockedRow;
         private Label attBlockedValue;
         private Label attNote;
         private Button requestButton;
@@ -91,12 +57,29 @@ namespace Wagenheimer.Tracking
         private VisualElement checksContainer;
         private Label checksTitle;
 
+        public override string Title => "ATT / Tracking";
+        public override string Hint => "Consent status, request history and checks";
+        public override int Order => 80;
+        public override float PreferredWidth => 720f;
+        public override float RefreshInterval => 0.4f;
+
+        public override string Badge
+        {
+            get
+            {
+                UpdateBadge();
+                return badge;
+            }
+        }
+
+        public override Color BadgeColor => badgeColor;
+
         private bool CanShow => settings != null && settings.Enabled && settings.IsOverlayAllowed;
 
         /// <summary>Creates the overlay if one does not exist. Used by the bootstrap.</summary>
         public static TrackingDebugOverlay CreateIfNeeded()
         {
-            if (DebugOverlayGate.IsStripped)
+            if (Wagenheimer.DebugKit.DebugKit.IsStripped)
                 return null;
 
             var existing = FindAnyObjectByType<TrackingDebugOverlay>();
@@ -112,553 +95,203 @@ namespace Wagenheimer.Tracking
         // Lifecycle
         // ─────────────────────────────────────────────────────────────────────
 
-        private void Awake()
+        private void Reset()
         {
-            if (DebugOverlayGate.IsStripped)
-            {
-                Destroy(this);
-                return;
-            }
+            toggleKey = KeyCode.F9;
+        }
 
+        protected override void Awake()
+        {
             settings = TrackingSettings.Instance;
 
             if (!CanShow)
             {
+                enabled = false;
                 Destroy(gameObject);
                 return;
             }
 
-            DontDestroyOnLoad(gameObject);
+            // The settings asset stays the source of truth; set before the base release-build check.
+            toggleKey = settings.ToggleKey;
+            enableInReleaseBuilds = settings.ShowInReleaseBuilds;
 
-            scale = Mathf.Clamp(
-                PlayerPrefs.GetFloat(settings.OverlayScalePrefsKey, settings.DefaultOverlayScale),
-                MinScale,
-                MaxScale);
-
-            BuildDocument();
-            BuildUI();
-            SetOpen(false);
+            base.Awake();
         }
 
-        private void OnEnable()
+        protected override void OnEnable()
         {
+            base.OnEnable();
             TrackingConsent.Changed += HandleConsentChanged;
         }
 
-        private void OnDisable()
+        protected override void OnDisable()
         {
             TrackingConsent.Changed -= HandleConsentChanged;
+            base.OnDisable();
         }
 
-        private void OnDestroy()
+        // Coming back from Settings may have changed the permission.
+        private void OnApplicationFocus(bool focused)
         {
-            TrackingConsent.Changed -= HandleConsentChanged;
-
-            // Não zerar UIDocument.panelSettings aqui: no Unity 6.7 isso dispara AssertionException
-            // quando o documento já está sendo destruído junto com este componente.
-
-            if (panelSettings != null)
-            {
-                Destroy(panelSettings);
-                panelSettings = null;
-            }
-        }
-
-        // Set by the shared Wagenheimer switch (DebugOverlayGate), on top of this overlay's own settings.
-        private bool _hiddenByGate;
-
-        /// <summary>
-        /// Applies the shared "hide every Wagenheimer debug overlay" switch. Returns true while hidden.
-        /// </summary>
-        private bool ApplyGlobalVisibility()
-        {
-            bool hidden = DebugOverlayGate.IsHidden;
-            if (root != null && hidden != _hiddenByGate)
-            {
-                _hiddenByGate = hidden;
-                root.style.display = hidden ? DisplayStyle.None : DisplayStyle.Flex;
-            }
-
-            return hidden;
-        }
-
-        private void Update()
-        {
-            if (ApplyGlobalVisibility())
+            if (!focused || !IsOpen || !IsBuilt)
                 return;
 
-            if (!CanShow)
-                return;
-
-#if ENABLE_LEGACY_INPUT_MANAGER // legacy Input throws when only the new Input System is on
-            if (Input.GetKeyDown(settings.ToggleKey))
-                SetOpen(!open);
-#endif
-
-            // Coming back from Settings may have changed the permission.
-            bool focused = Application.isFocused;
-            if (focused && !hadFocus && open)
-            {
-                TrackingConsent.RefreshStatus();
-                RefreshAll();
-            }
-            hadFocus = focused;
-
-            if (Time.unscaledTime < nextRefresh)
-                return;
-
-            nextRefresh = Time.unscaledTime + RefreshInterval;
-
-            if (open)
-                RefreshAll();
-
-            UpdateExpiredAction();
+            TrackingConsent.RefreshStatus();
+            Redraw();
         }
 
         private void HandleConsentChanged()
         {
-            if (open)
-                RefreshAll();
+            if (IsOpen && IsBuilt)
+                Redraw();
         }
 
-        // ─────────────────────────────────────────────────────────────────────
-        // Document / panel
-        // ─────────────────────────────────────────────────────────────────────
-
-        private void BuildDocument()
+        private void UpdateBadge()
         {
-            panelSettings = ScriptableObject.CreateInstance<PanelSettings>();
-            panelSettings.name = "WagenheimerTrackingPanelSettings";
-            panelSettings.hideFlags = HideFlags.HideAndDontSave;
-            panelSettings.themeStyleSheet = ResolveTheme();
-            panelSettings.scaleMode = PanelScaleMode.ScaleWithScreenSize;
-            panelSettings.referenceResolution = BaseReference;
-            panelSettings.match = 0.5f;
-            panelSettings.clearColor = false;
-            panelSettings.sortingOrder = SortingOrder;
-
-            ApplyScaleToPanel();
-
-            var host = new GameObject("WagenheimerTrackingOverlayUI");
-            host.SetActive(false);
-            host.transform.SetParent(transform, false);
-
-            document = host.AddComponent<UIDocument>();
-            document.panelSettings = panelSettings;
-            document.sortingOrder = SortingOrder;
-
-            host.SetActive(true);
-            root = document.rootVisualElement;
-        }
-
-        /// <summary>
-        /// Resolves the theme shipped with the package. In a player build no ThemeStyleSheet is
-        /// loaded by default, so a runtime PanelSettings needs one to render text and controls.
-        /// </summary>
-        private static ThemeStyleSheet ResolveTheme()
-        {
-            var theme = Resources.Load<ThemeStyleSheet>("WagenheimerTrackingTheme");
-            if (theme != null)
-                return theme;
-
-            var all = Resources.FindObjectsOfTypeAll<ThemeStyleSheet>();
-            return all != null && all.Length > 0 ? all[0] : null;
-        }
-
-        private void ApplyScaleToPanel()
-        {
-            if (panelSettings == null)
+            if (Time.unscaledTime < nextBadgeCheck)
                 return;
 
-            panelSettings.referenceResolution = new Vector2Int(
-                Mathf.RoundToInt(BaseReference.x / scale),
-                Mathf.RoundToInt(BaseReference.y / scale));
+            nextBadgeCheck = Time.unscaledTime + BadgeCacheSeconds;
 
-            if (zoomLabel != null)
-                zoomLabel.text = $"{scale:0.##}x";
-        }
-
-        private void SetScale(float value)
-        {
-            scale = Mathf.Clamp(Mathf.Round(value / ScaleStep) * ScaleStep, MinScale, MaxScale);
-            PlayerPrefs.SetFloat(settings.OverlayScalePrefsKey, scale);
-            PlayerPrefs.Save();
-            ApplyScaleToPanel();
-        }
-
-        private void SetOpen(bool value)
-        {
-            open = value;
-
-            if (floatingButton != null)
-                floatingButton.style.display = open || !settings.ShowFloatingButton ? DisplayStyle.None : DisplayStyle.Flex;
-
-            if (window != null)
-                window.style.display = open ? DisplayStyle.Flex : DisplayStyle.None;
-
-            if (open)
-                RefreshAll();
-        }
-
-        // ─────────────────────────────────────────────────────────────────────
-        // UI
-        // ─────────────────────────────────────────────────────────────────────
-
-        private void BuildUI()
-        {
-            if (root == null)
-                return;
-
-            root.Clear();
-            root.style.position = Position.Absolute;
-            root.style.left = 0;
-            root.style.top = 0;
-            root.style.right = 0;
-            root.style.bottom = 0;
-            root.pickingMode = PickingMode.Ignore;
-
-            floatingButton = BuildFloatingButton();
-            root.Add(floatingButton);
-
-            window = BuildWindow();
-            root.Add(window);
-        }
-
-        private VisualElement BuildFloatingButton()
-        {
-            var button = new Button(() => SetOpen(true))
+            int errors = 0, warnings = 0;
+            foreach (var check in TrackingDiagnostics.GetChecks())
             {
-                text = "TRACK DBG",
-                // Dev overlay: a gamepad Submit focuses the first focusable element in the panel and
-                // activates it, so a focusable pill opened this overlay with any controller button
-                // even with the cursor somewhere else. Pointer clicks keep working.
-                focusable = false
-            };
-            button.style.position = Position.Absolute;
-            button.style.left = 18;
-            button.style.top = 18;
-            button.style.height = 34;
-            button.style.paddingLeft = 12;
-            button.style.paddingRight = 12;
-            button.style.fontSize = 11.5f;
-            button.style.unityFontStyleAndWeight = FontStyle.Bold;
-            button.style.color = Color.white;
-            SetBackground(button, new Color(0.12f, 0.12f, 0.15f, 0.94f));
-            SetRadius(button, 17);
-            SetBorder(button, ColorCyan, 1);
-            return button;
-        }
-
-        private VisualElement BuildWindow()
-        {
-            var element = new VisualElement();
-            element.name = "WagenheimerTrackingWindow";
-            element.pickingMode = PickingMode.Position;
-            element.style.position = Position.Absolute;
-            element.style.backgroundColor = ColorBackground;
-            element.style.overflow = Overflow.Hidden;
-            SetRadius(element, 10);
-            SetBorder(element, new Color(0.25f, 0.26f, 0.32f), 1);
-
-            window = element;
-            element.Add(BuildHeader());
-
-            var scroll = new ScrollView(ScrollViewMode.Vertical);
-            scroll.style.flexGrow = 1;
-            scroll.style.paddingLeft = 12;
-            scroll.style.paddingRight = 12;
-            scroll.style.paddingTop = 10;
-            scroll.style.paddingBottom = 12;
-            scroll.horizontalScrollerVisibility = ScrollerVisibility.Hidden;
-
-            scroll.Add(BuildDiagnosisCard());
-            scroll.Add(BuildAttCard());
-            scroll.Add(BuildEnvironmentCard());
-            scroll.Add(BuildChecksCard());
-
-            element.Add(scroll);
-
-            ApplyWindowLayout();
-            return element;
-        }
-
-        private void ApplyWindowLayout()
-        {
-            if (window == null)
-                return;
-
-            var style = window.style;
-
-            if (maximized)
-            {
-                style.left = 0;
-                style.top = 0;
-                style.right = 0;
-                style.bottom = 0;
-                style.width = StyleKeyword.Auto;
-                style.height = StyleKeyword.Auto;
-                style.maxWidth = Length.Percent(100);
-                style.maxHeight = Length.Percent(100);
-                return;
+                if (check.Status == TrackingDiagnostics.CheckStatus.Error)
+                    errors++;
+                else if (check.Status == TrackingDiagnostics.CheckStatus.Warning)
+                    warnings++;
             }
 
-            style.left = 24;
-            style.top = 30;
-            style.right = StyleKeyword.Auto;
-            style.bottom = StyleKeyword.Auto;
-            style.width = Length.Percent(94);
-            style.maxWidth = 720;
-            style.height = StyleKeyword.Auto;
-            style.maxHeight = Length.Percent(90);
-        }
-
-        private VisualElement BuildHeader()
-        {
-            var header = new VisualElement();
-            header.style.flexDirection = FlexDirection.Row;
-            header.style.alignItems = Align.Center;
-            header.style.height = 38;
-            header.style.paddingLeft = 12;
-            header.style.paddingRight = 8;
-            SetBackground(header, new Color(0.13f, 0.14f, 0.18f));
-            header.style.borderBottomWidth = 1;
-            header.style.borderBottomColor = new Color(0.22f, 0.23f, 0.28f);
-
-            var title = new Label("ATT / Tracking");
-            title.style.fontSize = 13.5f;
-            title.style.color = Color.white;
-            title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.flexShrink = 1;
-            header.Add(title);
-
-            verdictPill = new Pill(10f);
-            verdictPill.Element.style.marginLeft = 8;
-            header.Add(verdictPill.Element);
-
-            var spacer = new VisualElement();
-            spacer.style.flexGrow = 1;
-            header.Add(spacer);
-
-            header.Add(HeaderButton("A-", () => SetScale(scale - ScaleStep)));
-            header.Add(HeaderButton("A+", () => SetScale(scale + ScaleStep)));
-
-            zoomLabel = new Label($"{scale:0.##}x");
-            zoomLabel.style.minWidth = 36;
-            zoomLabel.style.fontSize = 10;
-            zoomLabel.style.unityTextAlign = TextAnchor.MiddleCenter;
-            zoomLabel.style.color = ColorTextMuted;
-            header.Add(zoomLabel);
-
-            maxButton = HeaderButton("Max", ToggleMaximize);
-            header.Add(maxButton);
-
-            header.Add(HeaderButton("X", () => SetOpen(false)));
-
-            header.RegisterCallback<PointerDownEvent>(evt =>
-            {
-                if (evt.button != 0 || maximized)
-                    return;
-
-                dragging = true;
-                dragStartPointer = evt.position;
-                dragStartWindowPos = new Vector2(window.resolvedStyle.left, window.resolvedStyle.top);
-                header.CapturePointer(evt.pointerId);
-                evt.StopPropagation();
-            });
-
-            header.RegisterCallback<PointerMoveEvent>(evt =>
-            {
-                if (!dragging)
-                    return;
-
-                Vector2 delta = (Vector2)evt.position - dragStartPointer;
-                float maxLeft = Mathf.Max(0f, root.resolvedStyle.width - window.resolvedStyle.width);
-                float maxTop = Mathf.Max(0f, root.resolvedStyle.height - window.resolvedStyle.height);
-
-                window.style.left = Mathf.Clamp(dragStartWindowPos.x + delta.x, 0f, maxLeft);
-                window.style.top = Mathf.Clamp(dragStartWindowPos.y + delta.y, 0f, maxTop);
-                evt.StopPropagation();
-            });
-
-            header.RegisterCallback<PointerUpEvent>(evt =>
-            {
-                if (!dragging)
-                    return;
-
-                dragging = false;
-                header.ReleasePointer(evt.pointerId);
-                evt.StopPropagation();
-            });
-
-            return header;
-        }
-
-        private static Button HeaderButton(string text, Action onClick)
-        {
-            var button = new Button(onClick) { text = text };
-            button.style.height = 22;
-            button.style.minWidth = 30;
-            button.style.marginLeft = 4;
-            button.style.paddingLeft = 6;
-            button.style.paddingRight = 6;
-            button.style.paddingTop = 0;
-            button.style.paddingBottom = 0;
-            button.style.fontSize = 10.5f;
-            button.style.unityFontStyleAndWeight = FontStyle.Bold;
-            button.style.unityTextAlign = TextAnchor.MiddleCenter;
-            button.style.color = Color.white;
-            SetBackground(button, new Color(1f, 1f, 1f, 0.16f));
-            SetRadius(button, 4);
-
-            // The header drag starts on PointerDown; a button press must not start it.
-            button.RegisterCallback<PointerDownEvent>(evt => evt.StopPropagation());
-            return button;
-        }
-
-        private void ToggleMaximize()
-        {
-            maximized = !maximized;
-
-            if (maxButton != null)
-                maxButton.text = maximized ? "Rest" : "Max";
-
-            ApplyWindowLayout();
+            badge = errors > 0 ? $"FAIL {errors}" : warnings > 0 ? $"WARN {warnings}" : null;
+            badgeColor = errors > 0 ? DebugUi.Red : DebugUi.Amber;
         }
 
         // ─────────────────────────────────────────────────────────────────────
         // Cards
         // ─────────────────────────────────────────────────────────────────────
 
-        private VisualElement BuildDiagnosisCard()
+        protected override void BuildContent(VisualElement content)
         {
-            diagnosisCard = Card();
+            BuildDiagnosisCard(content);
+            BuildAttCard(content);
+            BuildEnvironmentCard(content);
+            BuildChecksCard(content);
+        }
 
-            diagnosisTitle = Body();
-            diagnosisTitle.style.fontSize = 13;
+        private void BuildDiagnosisCard(VisualElement content)
+        {
+            diagnosisCard = DebugUi.Card(content);
+
+            verdictBadge = DebugUi.Badge(diagnosisCard, "-", DebugUi.Muted);
+            verdictBadge.style.marginBottom = 4;
+
+            diagnosisTitle = DebugUi.Label(diagnosisCard, string.Empty, 13);
             diagnosisTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
-            diagnosisCard.Add(diagnosisTitle);
 
-            diagnosisDetail = Body();
-            diagnosisDetail.style.fontSize = 11.5f;
+            diagnosisDetail = DebugUi.Label(diagnosisCard, string.Empty, 11.5f);
             diagnosisDetail.style.marginTop = 3;
-            diagnosisCard.Add(diagnosisDetail);
 
-            diagnosisFix = Muted();
-            diagnosisFix.style.color = ColorAmber;
+            diagnosisFix = DebugUi.Label(diagnosisCard, string.Empty, 11, DebugUi.Amber);
             diagnosisFix.style.marginTop = 4;
-            diagnosisCard.Add(diagnosisFix);
 
-            var actions = Row();
+            var actions = DebugUi.ButtonRow(diagnosisCard);
             actions.style.marginTop = 8;
-            actions.Add(ActionButton("Copy report", ColorHeaderTo,
-                () => Copy(TrackingDiagnostics.BuildReport(), "Report")));
+            DebugUi.Button(actions, "Copy report",
+                () => Copy(TrackingDiagnostics.BuildReport(), "Report"), DebugButtonStyle.Primary);
 
             if (settings.IncludeAiPrompt)
             {
-                actions.Add(ActionButton("Copy for AI", ColorCyan,
-                    () => Copy(TrackingDiagnostics.BuildAiPrompt(), "AI prompt")));
+                DebugUi.Button(actions, "Copy for AI",
+                    () => Copy(TrackingDiagnostics.BuildAiPrompt(), "AI prompt"));
             }
 
-            actions.Add(ActionButton("Refresh", ColorTextMuted, RefreshFromSystem));
-            diagnosisCard.Add(actions);
+            DebugUi.Button(actions, "Refresh", RefreshFromSystem);
 
-            lastActionLabel = Muted();
-            lastActionLabel.style.color = ColorGreen;
+            lastActionLabel = DebugUi.Label(diagnosisCard, string.Empty, 11, DebugUi.Green);
             lastActionLabel.style.marginTop = 4;
             lastActionLabel.style.display = DisplayStyle.None;
-            diagnosisCard.Add(lastActionLabel);
-
-            return diagnosisCard;
         }
 
-        private VisualElement BuildAttCard()
+        private void BuildAttCard(VisualElement content)
         {
-            var card = Card();
-            card.Add(SectionTitle("APP TRACKING TRANSPARENCY (ATT)"));
+            var card = DebugUi.Card(content, "APP TRACKING TRANSPARENCY (ATT)");
 
-            var pills = Row(true);
-            attStatePill = new Pill();
-            attAskedPill = new Pill();
-            attFrameworkPill = new Pill();
-            attPurposePill = new Pill();
-            pills.Add(attStatePill.Element);
-            pills.Add(attAskedPill.Element);
-            pills.Add(attFrameworkPill.Element);
-            pills.Add(attPurposePill.Element);
-            card.Add(pills);
+            var pills = DebugUi.ButtonRow(card);
+            attStatePill = Pill(pills);
+            attAskedPill = Pill(pills);
+            attFrameworkPill = Pill(pills);
+            attPurposePill = Pill(pills);
 
-            card.Add(InfoRow("Native status", out attNativeValue));
-            card.Add(InfoRow("Managed status", out attManagedValue));
-            card.Add(InfoRow("Boot wait", out attResolvedValue));
-            card.Add(InfoRow("Attempts", out attHistoryValue));
-            card.Add(InfoRow("First request", out attFirstValue));
-            card.Add(InfoRow("Last request", out attLastValue));
-            card.Add(InfoRow("Purpose string", out attPurposeValue));
+            attNativeValue = DebugUi.Row(card, "Native status");
+            attManagedValue = DebugUi.Row(card, "Managed status");
+            attResolvedValue = DebugUi.Row(card, "Boot wait");
+            attHistoryValue = DebugUi.Row(card, "Attempts");
+            attFirstValue = DebugUi.Row(card, "First request");
+            attLastValue = DebugUi.Row(card, "Last request");
+            attPurposeValue = DebugUi.Row(card, "Purpose string");
+            attBlockedValue = DebugUi.Row(card, "Blocked");
+            attBlockedValue.parent.style.display = DisplayStyle.None;
 
-            attBlockedRow = InfoRow("Blocked", out attBlockedValue);
-            attBlockedRow.style.display = DisplayStyle.None;
-            card.Add(attBlockedRow);
-
-            var buttons = Row(true);
+            var buttons = DebugUi.ButtonRow(card);
             buttons.style.marginTop = 8;
-            requestButton = ActionButton("Request ATT again", ColorOrange, RequestAgain);
-            buttons.Add(requestButton);
+            requestButton = DebugUi.Button(buttons, "Request ATT again", RequestAgain, DebugButtonStyle.Primary);
+            settingsButton = DebugUi.Button(buttons, "Open app settings", OpenSettings);
+            DebugUi.Button(buttons, "Read status", RefreshFromSystem);
 
-            settingsButton = ActionButton("Open app settings", ColorHeaderTo, OpenSettings);
-            buttons.Add(settingsButton);
+            var copyRow = DebugUi.ButtonRow(card);
+            DebugUi.Button(copyRow, "Copy ATT status",
+                () => Copy(TrackingDiagnostics.BuildAttStatusText(), "ATT status"));
+            DebugUi.Button(copyRow, "Clear local history", ResetHistory, DebugButtonStyle.Danger);
 
-            buttons.Add(ActionButton("Read status", ColorCyan, RefreshFromSystem));
-            card.Add(buttons);
-
-            var copyRow = Row(true);
-            copyRow.style.marginTop = 2;
-            copyRow.Add(ActionButton("Copy ATT status", ColorGreen,
-                () => Copy(TrackingDiagnostics.BuildAttStatusText(), "ATT status")));
-            copyRow.Add(ActionButton("Clear local history", ColorTextMuted, ResetHistory));
-            card.Add(copyRow);
-
-            attNote = Muted();
+            attNote = DebugUi.Label(card, string.Empty, 11, DebugUi.Muted);
             attNote.style.marginTop = 6;
-            card.Add(attNote);
-
-            return card;
         }
 
-        private VisualElement BuildEnvironmentCard()
+        private static Label Pill(VisualElement parent)
         {
-            var card = Card();
-            card.Add(SectionTitle("ENVIRONMENT / BUILD"));
+            var pill = DebugUi.Badge(parent, "-", DebugUi.Muted);
+            pill.style.marginRight = 6;
+            pill.style.marginBottom = 4;
+            return pill;
+        }
 
-            envLabel = Body();
-            envLabel.style.fontSize = 11.5f;
-            card.Add(envLabel);
+        private void BuildEnvironmentCard(VisualElement content)
+        {
+            var card = DebugUi.Card(content, "ENVIRONMENT / BUILD");
 
-            envSubLabel = Muted();
+            envLabel = DebugUi.Label(card, string.Empty, 11.5f);
+
+            envSubLabel = DebugUi.Label(card, string.Empty, 11, DebugUi.Muted);
             envSubLabel.style.marginTop = 4;
-            card.Add(envSubLabel);
-
-            return card;
         }
 
-        private VisualElement BuildChecksCard()
+        private void BuildChecksCard(VisualElement content)
         {
-            var card = Card();
-            checksTitle = SectionTitle("CHECKS");
-            card.Add(checksTitle);
+            var card = DebugUi.Card(content);
+
+            checksTitle = DebugUi.Label(card, "CHECKS", 12, DebugUi.Cyan);
+            checksTitle.style.unityFontStyleAndWeight = FontStyle.Bold;
+            checksTitle.style.marginBottom = 6;
 
             checksContainer = new VisualElement();
             card.Add(checksContainer);
-
-            return card;
         }
 
         // ─────────────────────────────────────────────────────────────────────
         // Refresh
         // ─────────────────────────────────────────────────────────────────────
 
-        private void RefreshAll()
+        protected override void RefreshContent()
         {
-            if (root == null)
+            Redraw();
+
+            if (Time.unscaledTime >= lastActionUntil)
+                lastActionLabel.style.display = DisplayStyle.None;
+        }
+
+        private void Redraw()
+        {
+            if (checksContainer == null)
                 return;
 
             var checks = TrackingDiagnostics.GetChecks();
@@ -699,7 +332,7 @@ namespace Wagenheimer.Tracking
 
             if (errors > 0)
             {
-                color = ColorRed;
+                color = DebugUi.Red;
                 label = "FAIL";
                 title = $"{errors} problem(s) to fix" + (warnings > 0 ? $" + {warnings} warning(s)" : string.Empty);
                 detail = firstProblem != null ? $"{firstProblem.Title}: {firstProblem.Detail}" : string.Empty;
@@ -707,7 +340,7 @@ namespace Wagenheimer.Tracking
             }
             else if (warnings > 0)
             {
-                color = ColorAmber;
+                color = DebugUi.Amber;
                 label = "WARN";
                 title = $"{warnings} warning(s)";
                 detail = firstProblem != null ? $"{firstProblem.Title}: {firstProblem.Detail}" : string.Empty;
@@ -715,7 +348,7 @@ namespace Wagenheimer.Tracking
             }
             else if (!TrackingConsent.IsRequired)
             {
-                color = ColorTextMuted;
+                color = DebugUi.Muted;
                 label = "N/A";
                 title = "ATT does not apply to this build";
                 detail = "This build does not declare tracking (no purpose string in the bundle). " +
@@ -723,70 +356,66 @@ namespace Wagenheimer.Tracking
             }
             else
             {
-                color = ColorGreen;
+                color = DebugUi.Green;
                 label = "OK";
                 title = "ATT ready";
                 detail = "Framework, purpose string and the player's answer are consistent.";
             }
 
-            verdictPill.Set(label, color);
+            DebugUi.SetBadge(verdictBadge, label, color);
             diagnosisTitle.text = title;
             diagnosisTitle.style.color = color;
             diagnosisDetail.text = detail;
             diagnosisFix.text = string.IsNullOrEmpty(fix) ? string.Empty : $"Fix: {fix}";
             diagnosisFix.style.display = string.IsNullOrEmpty(fix) ? DisplayStyle.None : DisplayStyle.Flex;
 
-            SetBackground(diagnosisCard, Mix(ColorPanel, color, 0.12f));
-            SetBorder(diagnosisCard, Mix(ColorPanelBorder, color, 0.35f), 1);
-
-            if (floatingButton != null)
-                SetBorder(floatingButton, color, 1);
+            Tint(diagnosisCard, color, 0.12f);
         }
 
         private void UpdateAtt(TrackingDiagnostics.AttSnapshot att)
         {
             if (!att.Enabled)
             {
-                attStatePill.Set("DISABLED", ColorTextMuted);
-                attAskedPill.Set("ASKED: N/A", ColorTextMuted);
-                attFrameworkPill.Set("FRAMEWORK N/A", ColorTextMuted);
-                attPurposePill.Set("PLIST N/A", ColorTextMuted);
+                DebugUi.SetBadge(attStatePill, "DISABLED", DebugUi.Muted);
+                DebugUi.SetBadge(attAskedPill, "ASKED: N/A", DebugUi.Muted);
+                DebugUi.SetBadge(attFrameworkPill, "FRAMEWORK N/A", DebugUi.Muted);
+                DebugUi.SetBadge(attPurposePill, "PLIST N/A", DebugUi.Muted);
             }
             else if (!att.Required)
             {
-                attStatePill.Set("ATT N/A", ColorTextMuted);
-                attAskedPill.Set("ASKED: N/A", ColorTextMuted);
-                attFrameworkPill.Set(att.FrameworkAvailable ? "FRAMEWORK OK" : "FRAMEWORK N/A",
-                    att.FrameworkAvailable ? ColorGreen : ColorTextMuted);
-                attPurposePill.Set(att.HasPurposeString ? "PLIST OK" : "PLIST N/A",
-                    att.HasPurposeString ? ColorGreen : ColorTextMuted);
+                DebugUi.SetBadge(attStatePill, "ATT N/A", DebugUi.Muted);
+                DebugUi.SetBadge(attAskedPill, "ASKED: N/A", DebugUi.Muted);
+                DebugUi.SetBadge(attFrameworkPill, att.FrameworkAvailable ? "FRAMEWORK OK" : "FRAMEWORK N/A",
+                    att.FrameworkAvailable ? DebugUi.Green : DebugUi.Muted);
+                DebugUi.SetBadge(attPurposePill, att.HasPurposeString ? "PLIST OK" : "PLIST N/A",
+                    att.HasPurposeString ? DebugUi.Green : DebugUi.Muted);
             }
             else if (att.Requesting)
             {
-                attStatePill.Set("REQUESTING...", ColorAmber);
-                attAskedPill.Set("REQUEST IN PROGRESS", ColorAmber);
-                attFrameworkPill.Set(att.FrameworkAvailable ? "FRAMEWORK OK" : "FRAMEWORK MISSING",
-                    att.FrameworkAvailable ? ColorGreen : ColorRed);
-                attPurposePill.Set(att.HasPurposeString ? "PLIST OK" : "PLIST MISSING",
-                    att.HasPurposeString ? ColorGreen : ColorRed);
+                DebugUi.SetBadge(attStatePill, "REQUESTING...", DebugUi.Amber);
+                DebugUi.SetBadge(attAskedPill, "REQUEST IN PROGRESS", DebugUi.Amber);
+                DebugUi.SetBadge(attFrameworkPill, att.FrameworkAvailable ? "FRAMEWORK OK" : "FRAMEWORK MISSING",
+                    att.FrameworkAvailable ? DebugUi.Green : DebugUi.Red);
+                DebugUi.SetBadge(attPurposePill, att.HasPurposeString ? "PLIST OK" : "PLIST MISSING",
+                    att.HasPurposeString ? DebugUi.Green : DebugUi.Red);
             }
             else
             {
-                attStatePill.Set(StatusPillText(att.NativeStatus), StatusPillColor(att.NativeStatus));
+                DebugUi.SetBadge(attStatePill, StatusPillText(att.NativeStatus), StatusPillColor(att.NativeStatus));
 
                 if (att.Answered)
-                    attAskedPill.Set("ASKED: YES", ColorGreen);
+                    DebugUi.SetBadge(attAskedPill, "ASKED: YES", DebugUi.Green);
                 else if (att.WasRequested)
-                    attAskedPill.Set($"SENT, NO ANSWER ({att.RequestCount}x)", ColorAmber);
+                    DebugUi.SetBadge(attAskedPill, $"SENT, NO ANSWER ({att.RequestCount}x)", DebugUi.Amber);
                 else if (!att.Resolved)
-                    attAskedPill.Set("WAITING TO ASK", ColorTextMuted);
+                    DebugUi.SetBadge(attAskedPill, "WAITING TO ASK", DebugUi.Muted);
                 else
-                    attAskedPill.Set("NOT ASKED", ColorAmber);
+                    DebugUi.SetBadge(attAskedPill, "NOT ASKED", DebugUi.Amber);
 
-                attFrameworkPill.Set(att.FrameworkAvailable ? "FRAMEWORK OK" : "FRAMEWORK MISSING",
-                    att.FrameworkAvailable ? ColorGreen : ColorRed);
-                attPurposePill.Set(att.HasPurposeString ? "PLIST OK" : "PLIST MISSING",
-                    att.HasPurposeString ? ColorGreen : ColorRed);
+                DebugUi.SetBadge(attFrameworkPill, att.FrameworkAvailable ? "FRAMEWORK OK" : "FRAMEWORK MISSING",
+                    att.FrameworkAvailable ? DebugUi.Green : DebugUi.Red);
+                DebugUi.SetBadge(attPurposePill, att.HasPurposeString ? "PLIST OK" : "PLIST MISSING",
+                    att.HasPurposeString ? DebugUi.Green : DebugUi.Red);
             }
 
             attNativeValue.text = att.NativeStatus == TrackingDiagnostics.NativeAttStatus.Unavailable
@@ -803,7 +432,7 @@ namespace Wagenheimer.Tracking
             attLastValue.text = FormatLocal(att.LastRequestUtc);
             attPurposeValue.text = att.HasPurposeString ? $"\"{att.PurposeString}\"" : "missing from Info.plist";
 
-            attBlockedRow.style.display = att.Blocked ? DisplayStyle.Flex : DisplayStyle.None;
+            attBlockedValue.parent.style.display = att.Blocked ? DisplayStyle.Flex : DisplayStyle.None;
             attBlockedValue.text = att.BlockedReason;
 
             requestButton.SetEnabled(att.CanRequest && !att.Requesting);
@@ -870,9 +499,6 @@ namespace Wagenheimer.Tracking
 
         private void UpdateChecks(List<TrackingDiagnostics.Check> checks)
         {
-            if (checksContainer == null)
-                return;
-
             var signature = new StringBuilder();
             foreach (var check in checks)
             {
@@ -893,71 +519,53 @@ namespace Wagenheimer.Tracking
             checksContainer.Clear();
 
             foreach (var check in checks)
-                checksContainer.Add(BuildCheckRow(check));
+                BuildCheckRow(checksContainer, check);
         }
 
-        private VisualElement BuildCheckRow(TrackingDiagnostics.Check check)
+        private void BuildCheckRow(VisualElement parent, TrackingDiagnostics.Check check)
         {
             Color color = StatusColor(check.Status);
 
-            var row = new VisualElement();
-            row.style.backgroundColor = Mix(ColorPanel, color, 0.10f);
-            row.style.paddingLeft = 8;
-            row.style.paddingRight = 8;
-            row.style.paddingTop = 6;
-            row.style.paddingBottom = 6;
+            var row = DebugUi.Card(parent);
             row.style.marginBottom = 5;
-            SetRadius(row, 6);
-            SetBorder(row, Mix(ColorPanelBorder, color, 0.30f), 1);
+            Tint(row, color, 0.10f);
 
-            var header = Row();
+            var header = new VisualElement();
+            header.style.flexDirection = FlexDirection.Row;
             header.style.alignItems = Align.Center;
+            row.Add(header);
 
-            var badge = new Pill(10f);
-            badge.Set(check.StatusLabel, color);
-            badge.Element.style.minWidth = 52;
-            header.Add(badge.Element);
+            var statusBadge = DebugUi.Badge(header, check.StatusLabel, color);
+            statusBadge.style.minWidth = 46;
+            statusBadge.style.alignSelf = Align.Center;
 
-            var title = new Label(check.Title);
+            var title = DebugUi.Label(header, check.Title, 12);
             title.style.marginLeft = 6;
-            title.style.fontSize = 12;
             title.style.unityFontStyleAndWeight = FontStyle.Bold;
-            title.style.color = ColorText;
             title.style.flexGrow = 1;
-            title.style.whiteSpace = WhiteSpace.Normal;
-            header.Add(title);
+            title.style.flexShrink = 1;
 
             if (check.IsProblem)
             {
-                var copy = TinyButton("Copy");
-                copy.clicked += () => Copy(TrackingDiagnostics.BuildCheckText(check), check.Title);
-                header.Add(copy);
+                DebugUi.Button(header, "Copy",
+                    () => Copy(TrackingDiagnostics.BuildCheckText(check), check.Title), DebugButtonStyle.Mini);
 
                 if (settings.IncludeAiPrompt)
                 {
-                    var ai = TinyButton("AI");
-                    ai.clicked += () => Copy(TrackingDiagnostics.BuildAiPrompt(check), $"AI prompt ({check.Title})");
-                    header.Add(ai);
+                    DebugUi.Button(header, "AI",
+                        () => Copy(TrackingDiagnostics.BuildAiPrompt(check), $"AI prompt ({check.Title})"),
+                        DebugButtonStyle.Mini);
                 }
             }
 
-            row.Add(header);
-
-            var detail = Muted();
-            detail.text = check.Detail;
+            var detail = DebugUi.Label(row, check.Detail, 11, DebugUi.Muted);
             detail.style.marginTop = 3;
-            row.Add(detail);
 
             if (check.IsProblem && !string.IsNullOrEmpty(check.Fix))
             {
-                var fix = Muted();
-                fix.text = $"Fix: {check.Fix}";
-                fix.style.color = ColorAmber;
+                var fix = DebugUi.Label(row, $"Fix: {check.Fix}", 11, DebugUi.Amber);
                 fix.style.marginTop = 3;
-                row.Add(fix);
             }
-
-            return row;
         }
 
         // ─────────────────────────────────────────────────────────────────────
@@ -967,7 +575,7 @@ namespace Wagenheimer.Tracking
         private void RefreshFromSystem()
         {
             TrackingConsent.RefreshStatus();
-            RefreshAll();
+            Redraw();
             ShowAction("Status re-read from the system");
         }
 
@@ -976,7 +584,7 @@ namespace Wagenheimer.Tracking
             if (TrackingConsent.RequestAgain())
             {
                 ShowAction("ATT request re-sent — see the [Tracking] log");
-                RefreshAll();
+                Redraw();
             }
             else
             {
@@ -996,7 +604,7 @@ namespace Wagenheimer.Tracking
         {
             TrackingConsent.ResetHistory();
             checksSignature = string.Empty;
-            RefreshAll();
+            Redraw();
             ShowAction("Local history cleared (the iOS permission is unchanged)");
         }
 
@@ -1008,7 +616,6 @@ namespace Wagenheimer.Tracking
 
         private void ShowAction(string message)
         {
-            lastAction = message;
             lastActionUntil = Time.unscaledTime + 3f;
 
             if (lastActionLabel != null)
@@ -1018,208 +625,22 @@ namespace Wagenheimer.Tracking
             }
         }
 
-        private void UpdateExpiredAction()
-        {
-            if (lastActionLabel == null || string.IsNullOrEmpty(lastAction))
-                return;
-
-            if (Time.unscaledTime < lastActionUntil)
-                return;
-
-            lastAction = string.Empty;
-            lastActionLabel.style.display = DisplayStyle.None;
-        }
-
         // ─────────────────────────────────────────────────────────────────────
-        // Widgets
+        // Helpers
         // ─────────────────────────────────────────────────────────────────────
 
-        private sealed class Pill
+        private static void Tint(VisualElement element, Color tint, float amount)
         {
-            public readonly VisualElement Element;
-            private readonly Label label;
-
-            public Pill(float fontSize = 10.5f)
-            {
-                Element = new VisualElement();
-                Element.style.paddingLeft = 7;
-                Element.style.paddingRight = 7;
-                Element.style.paddingTop = 3;
-                Element.style.paddingBottom = 3;
-                Element.style.marginRight = 6;
-                Element.style.marginBottom = 4;
-                Element.style.flexDirection = FlexDirection.Row;
-                Element.style.alignItems = Align.Center;
-                SetRadius(Element, 4);
-
-                label = new Label();
-                label.style.fontSize = fontSize;
-                label.style.unityFontStyleAndWeight = FontStyle.Bold;
-                label.style.color = Color.white;
-                Element.Add(label);
-            }
-
-            public void Set(string text, Color color)
-            {
-                label.text = text;
-                label.style.color = color;
-                Element.style.backgroundColor = new Color(color.r, color.g, color.b, 0.20f);
-                SetBorder(Element, new Color(color.r, color.g, color.b, 0.55f), 1);
-            }
-        }
-
-        private static VisualElement Card()
-        {
-            var card = new VisualElement();
-            card.style.backgroundColor = ColorPanel;
-            card.style.paddingLeft = 10;
-            card.style.paddingRight = 10;
-            card.style.paddingTop = 8;
-            card.style.paddingBottom = 9;
-            card.style.marginBottom = 8;
-            SetRadius(card, 8);
-            SetBorder(card, ColorPanelBorder, 1);
-            return card;
-        }
-
-        private static Label SectionTitle(string text)
-        {
-            var label = new Label(text);
-            label.style.color = ColorCyan;
-            label.style.fontSize = 11.5f;
-            label.style.unityFontStyleAndWeight = FontStyle.Bold;
-            label.style.marginBottom = 5;
-            return label;
-        }
-
-        private static Label Body()
-        {
-            var label = new Label();
-            label.style.color = ColorText;
-            label.style.fontSize = 12;
-            label.style.whiteSpace = WhiteSpace.Normal;
-            return label;
-        }
-
-        private static Label Muted()
-        {
-            var label = new Label();
-            label.style.color = ColorTextMuted;
-            label.style.fontSize = 11;
-            label.style.whiteSpace = WhiteSpace.Normal;
-            return label;
-        }
-
-        private static VisualElement Row(bool wrap = false)
-        {
-            var row = new VisualElement();
-            row.style.flexDirection = FlexDirection.Row;
-            row.style.flexWrap = wrap ? Wrap.Wrap : Wrap.NoWrap;
-            row.style.alignItems = Align.Center;
-            return row;
-        }
-
-        private static VisualElement InfoRow(string label, out Label value)
-        {
-            var row = Row();
-            row.style.marginBottom = 2;
-            row.style.alignItems = Align.FlexStart;
-
-            var key = new Label(label);
-            key.style.width = 118;
-            key.style.flexShrink = 0;
-            key.style.fontSize = 11;
-            key.style.color = ColorTextMuted;
-            row.Add(key);
-
-            value = new Label("-");
-            value.style.flexGrow = 1;
-            value.style.fontSize = 11.5f;
-            value.style.color = ColorText;
-            value.style.whiteSpace = WhiteSpace.Normal;
-            row.Add(value);
-
-            return row;
-        }
-
-        private static Button ActionButton(string text, Color color, Action onClick)
-        {
-            var button = new Button(onClick) { text = text };
-            button.style.flexGrow = 1;
-            button.style.flexBasis = 0;
-            button.style.minWidth = 96;
-            button.style.marginRight = 4;
-            button.style.marginTop = 3;
-            button.style.paddingLeft = 8;
-            button.style.paddingRight = 8;
-            button.style.paddingTop = 6;
-            button.style.paddingBottom = 6;
-            button.style.fontSize = 11;
-            button.style.unityFontStyleAndWeight = FontStyle.Bold;
-            button.style.unityTextAlign = TextAnchor.MiddleCenter;
-            button.style.color = Color.white;
-            SetBackground(button, color);
-            SetRadius(button, 4);
-            return button;
-        }
-
-        private static Button TinyButton(string text)
-        {
-            var button = new Button { text = text };
-            button.style.marginLeft = 4;
-            button.style.paddingLeft = 6;
-            button.style.paddingRight = 6;
-            button.style.paddingTop = 2;
-            button.style.paddingBottom = 2;
-            button.style.fontSize = 9.5f;
-            button.style.unityFontStyleAndWeight = FontStyle.Bold;
-            button.style.unityTextAlign = TextAnchor.MiddleCenter;
-            button.style.color = Color.white;
-            SetBackground(button, new Color(1f, 1f, 1f, 0.14f));
-            SetRadius(button, 3);
-            return button;
-        }
-
-        private static void SetBackground(VisualElement element, Color color)
-        {
-            element.style.backgroundColor = color;
-        }
-
-        private static void SetRadius(VisualElement element, float radius)
-        {
-            element.style.borderTopLeftRadius = radius;
-            element.style.borderTopRightRadius = radius;
-            element.style.borderBottomLeftRadius = radius;
-            element.style.borderBottomRightRadius = radius;
-        }
-
-        private static void SetBorder(VisualElement element, Color color, float width)
-        {
-            element.style.borderTopWidth = width;
-            element.style.borderBottomWidth = width;
-            element.style.borderLeftWidth = width;
-            element.style.borderRightWidth = width;
-            element.style.borderTopColor = color;
-            element.style.borderBottomColor = color;
-            element.style.borderLeftColor = color;
-            element.style.borderRightColor = color;
-        }
-
-        private static Color Mix(Color baseColor, Color tint, float amount)
-        {
-            return new Color(
-                Mathf.Lerp(baseColor.r, tint.r, amount),
-                Mathf.Lerp(baseColor.g, tint.g, amount),
-                Mathf.Lerp(baseColor.b, tint.b, amount),
-                baseColor.a);
+            element.style.backgroundColor = Color.Lerp(DebugUi.CardColor, tint, amount);
+            DebugUi.Border(element, Color.Lerp(DebugUi.BorderColor, tint, amount * 3f));
         }
 
         private static Color StatusColor(TrackingDiagnostics.CheckStatus status) => status switch
         {
-            TrackingDiagnostics.CheckStatus.Ok => ColorGreen,
-            TrackingDiagnostics.CheckStatus.Warning => ColorAmber,
-            TrackingDiagnostics.CheckStatus.Error => ColorRed,
-            _ => ColorTextMuted
+            TrackingDiagnostics.CheckStatus.Ok => DebugUi.Green,
+            TrackingDiagnostics.CheckStatus.Warning => DebugUi.Amber,
+            TrackingDiagnostics.CheckStatus.Error => DebugUi.Red,
+            _ => DebugUi.Muted
         };
 
         private static string StatusPillText(TrackingDiagnostics.NativeAttStatus status) => status switch
@@ -1233,14 +654,31 @@ namespace Wagenheimer.Tracking
 
         private static Color StatusPillColor(TrackingDiagnostics.NativeAttStatus status) => status switch
         {
-            TrackingDiagnostics.NativeAttStatus.Authorized => ColorGreen,
-            TrackingDiagnostics.NativeAttStatus.Denied => ColorAmber,
-            TrackingDiagnostics.NativeAttStatus.Restricted => ColorAmber,
-            TrackingDiagnostics.NativeAttStatus.NotDetermined => ColorOrange,
-            _ => ColorRed
+            TrackingDiagnostics.NativeAttStatus.Authorized => DebugUi.Green,
+            TrackingDiagnostics.NativeAttStatus.Denied => DebugUi.Amber,
+            TrackingDiagnostics.NativeAttStatus.Restricted => DebugUi.Amber,
+            TrackingDiagnostics.NativeAttStatus.NotDetermined => DebugUi.Orange,
+            _ => DebugUi.Red
         };
 
         private static string FormatLocal(DateTime? utc) =>
             utc.HasValue ? utc.Value.ToLocalTime().ToString("dd/MM/yyyy HH:mm:ss") : "never";
     }
 }
+#else
+using UnityEngine;
+
+namespace Wagenheimer.Tracking
+{
+    /// <summary>
+    /// No-op stand-in: the runtime debug overlay needs <c>com.wagenheimer.debugkit</c>.
+    /// </summary>
+    [AddComponentMenu("Tools/Wagenheimer/Tracking/Tracking Debug Overlay")]
+    [DisallowMultipleComponent]
+    public sealed class TrackingDebugOverlay : MonoBehaviour
+    {
+        /// <summary>Does nothing without the debug kit.</summary>
+        public static TrackingDebugOverlay CreateIfNeeded() => null;
+    }
+}
+#endif

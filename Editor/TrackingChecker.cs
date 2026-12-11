@@ -469,14 +469,6 @@ namespace Wagenheimer.Tracking.Editor
 
             section.Items.Add(timing);
 
-            section.Items.Add(new CheckResult
-            {
-                Title = "Overlay scale",
-                Status = CheckStatus.Pass,
-                Detail = $"Mobile {Number(settings.MobileScale)}x, desktop {Number(settings.DesktopScale)}x " +
-                         $"(adjustable in-game with A-/A+)."
-            });
-
             return section;
         }
 
@@ -1205,7 +1197,7 @@ namespace Wagenheimer.Tracking.Editor
                 Status = settings.ShowInReleaseBuilds ? CheckStatus.Warning : CheckStatus.Pass,
                 Detail = settings.ShowInReleaseBuilds
                     ? "The overlay is enabled in release builds. Disable showInReleaseBuilds before shipping."
-                    : "Available in the editor and development builds (F9 / TRACK DBG)."
+                    : "Available in the editor and development builds (F9); needs com.wagenheimer.debugkit."
             });
 
             section.Items.Add(new CheckResult
