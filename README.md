@@ -1,5 +1,7 @@
 # Tracking Helper
 
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-FFDD00?style=flat&logo=buymeacoffee&logoColor=000000)](https://buymeacoffee.com/)
+
 [![Unity](https://img.shields.io/badge/Unity-2022.3%2B-black?logo=unity)](https://unity.com)
 [![Platform](https://img.shields.io/badge/platform-iOS-blue?logo=apple)](https://developer.apple.com/documentation/apptrackingtransparency)
 [![Version](https://img.shields.io/github/v/tag/wagenheimer/UnityTracking?label=version&color=brightgreen)](https://github.com/wagenheimer/UnityTracking/releases)
