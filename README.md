@@ -130,6 +130,17 @@ Without an asset the package uses safe defaults and logs a warning.
 | `requestOnBoot` | `true`: request when the status is `NotDetermined`. `false`: only read the status. |
 | `requireTracking` | Marks ATT as a **release requirement**: the checker fails (not warns) and the iOS pre-build blocks the build while a mandatory item fails. See [Mandatory mode](#mandatory-mode-single-source-of-truth). |
 
+### Letting a host decide WHEN the alert appears
+
+The alert should not appear on the first frame, over a loading screen or over another dialog. A host that owns the
+startup modal queue (LevelPlayHelper's `StartupModalCoordinator` does, for every game that uses it) sets
+`TrackingConsent.DeferPromptToHost = true` before the first scene loads. The runner then keeps `IsResolved` false (ad SDKs
+keep waiting), sets `TrackingConsent.IsPromptPending`, and sends the alert only after the host calls
+`TrackingConsent.ReleasePrompt()`. If the host never calls it, the runner sends the alert anyway after
+`TrackingConsent.HostWaitFailsafeSeconds` (180 s) and logs an error, so ads are never blocked forever.
+Games do not call these members: the host does. `RequestAgain()` is not deferred.
+
+
 ### iOS Info.plist
 
 | Field | Meaning |

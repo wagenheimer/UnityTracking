@@ -87,6 +87,25 @@ namespace Wagenheimer.Tracking
                 yield break;
             }
 
+            // A host that owns the startup modal queue (LevelPlayHelper's StartupModalCoordinator) asks for the
+            // alert at a safe moment instead of on the first frame. Ad SDKs keep waiting: IsResolved stays false.
+            if (TrackingConsent.DeferPromptToHost && !forceRequest)
+            {
+                TrackingConsent.SetPromptPending(true);
+                Debug.Log("[Tracking] ATT is NotDetermined: waiting for the host to release the prompt (ReleasePrompt).");
+
+                float hostDeadline = Time.realtimeSinceStartup + TrackingConsent.HostWaitFailsafeSeconds;
+                while (!TrackingConsent.IsPromptReleased && Time.realtimeSinceStartup < hostDeadline)
+                    yield return null;
+
+                if (!TrackingConsent.IsPromptReleased)
+                    Debug.LogError(
+                        $"[Tracking] The host did not release the ATT prompt within {TrackingConsent.HostWaitFailsafeSeconds:F0}s. " +
+                        "Requesting it now so ads are not blocked forever; the startup modal queue is not driving this prompt.");
+
+                TrackingConsent.SetPromptPending(false);
+            }
+
             TrackingConsent.SetRequesting(true);
             TrackingConsent.RecordRequest();
 

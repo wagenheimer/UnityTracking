@@ -243,6 +243,42 @@ namespace Wagenheimer.Tracking
             NotifyChanged();
         }
 
+        // ── Host-driven prompt ───────────────────────────────────────────────
+
+        private static bool promptReleased;
+
+        /// <summary>
+        /// Set by a host that owns the startup modal queue, BEFORE the first scene loads (a
+        /// <c>RuntimeInitializeOnLoadMethod(BeforeSceneLoad)</c> is early enough). When true the ATT alert is not
+        /// sent on boot: the runner waits until the host calls <see cref="ReleasePrompt"/>.
+        /// Ad SDKs keep waiting meanwhile (<see cref="IsResolved"/> stays false).
+        /// </summary>
+        public static bool DeferPromptToHost { get; set; }
+
+        /// <summary>True while the runner holds the alert back and waits for <see cref="ReleasePrompt"/>.</summary>
+        public static bool IsPromptPending { get; private set; }
+
+        /// <summary>True once the host released the prompt (or it was sent).</summary>
+        public static bool IsPromptReleased => promptReleased;
+
+        /// <summary>
+        /// Safety net: if the host never releases the prompt, the runner sends it after this many seconds so ads
+        /// are not blocked forever. It logs an error, because that means the queue is not driving the prompt.
+        /// </summary>
+        public static float HostWaitFailsafeSeconds { get; set; } = 180f;
+
+        /// <summary>Lets the runner send the ATT alert now. Call it when the screen is calm (host decides).</summary>
+        public static void ReleasePrompt()
+        {
+            promptReleased = true;
+        }
+
+        internal static void SetPromptPending(bool pending)
+        {
+            IsPromptPending = pending;
+            NotifyChanged();
+        }
+
         // ── Bootstrap / runner ───────────────────────────────────────────────
 
         internal static void Initialize()
