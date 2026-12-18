@@ -41,7 +41,11 @@ namespace Wagenheimer.Tracking
             Track("tutorialStep", ("step", step), ("index", index), ("completed", completed));
 
         /// <summary>An achievement is unlocked.</summary>
-        public static void AchievementUnlocked(string id) => Track("achievementUnlocked", ("id", id));
+        /// <remarks>
+        /// The parameter is named "achievementId", not "id": Unity Analytics reserves "id" and refuses it in the
+        /// Event Manager, so an event carrying it can never match a schema and always arrives as invalid.
+        /// </remarks>
+        public static void AchievementUnlocked(string id) => Track("achievementUnlocked", ("achievementId", id));
 
         // ---------------------------------------------------------------- economy
 
